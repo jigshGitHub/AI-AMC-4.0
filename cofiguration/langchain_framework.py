@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from core import get_authenticated_clients
 load_dotenv()
 
-def get_llm():
+def get_llm(temperature=.7, max_completion_tokens=1024):
     custom_sync_client, custom_async_client = get_authenticated_clients(
         proxy_url= str(os.getenv("PROXY_URL")),
         timeout=45.0  # Adjust this value based on how complex your agent tasks are
@@ -19,27 +19,26 @@ def get_llm():
 
     llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
     if llm_provider == "azure":
+        common_kwargs = {
+            "model": os.getenv("LLM_MODEL", "gpt-4o"),
+            "temperature": temperature,
+            "verbose": True,
+            "http_client":custom_sync_client,          # Standard LangChain execution path (.invoke)
+            "http_async_client":custom_async_client, # LangGraph streaming runtime execution path
+            "http_socket_options":(),
+            "max_completion_tokens": max_completion_tokens,
+        }
         if os.getenv("AZURE_CREDENTIAL") == 'default':
             llm = AzureAIOpenAIApiChatModel(
                 project_endpoint=os.getenv("AZURE_RESOURCE_ENDPOINT"),
-                credential = DefaultAzureCredential(exclude_environment_credential=True, exclude_managed_identity_credential=True) ,
-                model=os.getenv("LLM_MODEL", "gpt-4o"),
-                temperature=0.7,
-                verbose=True,
-                http_client=custom_sync_client,          # Standard LangChain execution path (.invoke)
-                http_async_client=custom_async_client, # LangGraph streaming runtime execution path
-                http_socket_options=(),
+                credential = DefaultAzureCredential(exclude_environment_credential=True, exclude_managed_identity_credential=True),
+                **common_kwargs,
             )
         else:
             llm = AzureAIOpenAIApiChatModel(
                 endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
                 credential=os.getenv("AZURE_OPENAI_API_KEY"),
-                model=os.getenv("LLM_MODEL", "gpt-4o"),
-                temperature=0.7,
-                verbose=True,
-                http_client=custom_sync_client,          # Standard LangChain execution path (.invoke)
-                http_async_client=custom_async_client, # LangGraph streaming runtime execution path
-                http_socket_options=(),
+                **common_kwargs,
             )
     else:
         api_key = os.getenv("OPENAI_API_KEY")
@@ -48,20 +47,20 @@ def get_llm():
             sys.exit(1)
         llm = ChatOpenAI(
             model=os.getenv("LLM_MODEL", "gpt-4o"),
-            temperature=0.7,
+            temperature=temperature,
             verbose=True,
         )
 
     return llm
 
-def get_agent(tools=None, system_prompt=None,debug=False,response_format=None):
+def get_agent(tools=None, system_prompt=None,debug=False,response_format=None,temperature=.7, max_completion_tokens=1024):
     """
     Creates and returns an agent using the configured LLM.
 
     tools: LangChain tools available to the agent.
     system_prompt: Optional instructions for the agent.
     """
-    llm = get_llm()
+    llm = get_llm(temperature,max_completion_tokens)
 
     if llm is None:
         raise RuntimeError(
