@@ -8,17 +8,18 @@ from langchain.agents import create_agent
 from langchain_core.tools import tool
 
 # from cofiguration.proxy_util import get_authenticated_clients
-from core import get_authenticated_clients
 load_dotenv()
 
 def get_llm(temperature=.7, max_completion_tokens=1024):
-    custom_sync_client, custom_async_client = get_authenticated_clients(
-        proxy_url= str(os.getenv("PROXY_URL")),
-        timeout=45.0  # Adjust this value based on how complex your agent tasks are
-    )
+    
 
     llm_provider = os.getenv("LLM_PROVIDER", "openai").lower()
     if llm_provider == "azure":
+        from core import get_authenticated_clients
+        custom_sync_client, custom_async_client = get_authenticated_clients(
+            proxy_url= str(os.getenv("PROXY_URL")),
+            timeout=45.0  # Adjust this value based on how complex your agent tasks are
+        )
         common_kwargs = {
             "model": os.getenv("LLM_MODEL", "gpt-4o"),
             "temperature": temperature,
