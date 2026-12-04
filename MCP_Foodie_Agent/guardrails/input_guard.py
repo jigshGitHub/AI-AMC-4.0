@@ -47,7 +47,7 @@ class GuardrailState(MessagesState):
 
 
 # 2. Domain-Agnostic InputGuardrail Class
-class InputGuardrail:   
+class InputGuardrail:
   """Reusable PII redaction and LLM topic/safety guardrail for any LangGraph agent."""
 
   def __init__(
@@ -145,7 +145,7 @@ class InputGuardrail:
             "sanitized_input"
         ]
         formatted.append(f"{role}: {clean_content}")
-    return "\n".join(formatted)    
+    return "\n".join(formatted)
 
   def _verify_PII(self, text: str, log_matches: bool = True) -> dict:
     """Scans text for PII patterns and returns the redacted string and metadata."""
@@ -232,7 +232,7 @@ class InputGuardrail:
   async def apii_redact_node(self, state: GuardrailState) -> dict:
     """Async wrapper for pii_redact_node."""
     return self.pii_redact_node(state)
-    
+
   def input_guardrail_node(self, state: GuardrailState) -> dict:
     """Synchronous guardrail node."""
     latest_query = state["messages"][-1].content
@@ -262,7 +262,6 @@ class InputGuardrail:
       status, reason = self._handle_bad_request(e)
 
     return self._build_node_response(status, reason)
-
 
 
 
