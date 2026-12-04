@@ -1,7 +1,8 @@
 """Shared state TypedDict for master graph and all subgraphs."""
-from typing import TypedDict
-
-
+from __future__ import annotations
+from typing import TypedDict, Annotated, Any, Literal
+from MCP_Foodie_Agent.guardrails.input_guard import GuardrailState
+from pydantic import BaseModel, Field
 class MasterState(TypedDict, total=False):
     # input
     user_query: str
@@ -38,3 +39,87 @@ class MasterState(TypedDict, total=False):
 
     # tone check
     final_answer: str
+
+
+# =====================================================================
+# Custom Reducer & Extended foodie_agent_state
+# =====================================================================
+def merge_unique_strings(existing: list[str] | None, new: list[str] | None) -> list[str]:
+    """Accumulates unique strings across conversation turns without duplicates."""
+    combined = (existing or []) + (new or [])
+    seen = set()
+    result = []
+    for item in combined:
+        key = item.lower().strip()
+        if key and key not in seen:
+            seen.add(key)
+            result.append(item.strip())
+    return result
+
+
+class foodie_agent_state(GuardrailState):
+    # User Preferences & Slot-Filling (persisted via checkpointer)
+    user_location: str | None
+    preferred_cuisines: Annotated[list[str] | None, merge_unique_strings]
+    dietary_restrictions: Annotated[list[str] | None, merge_unique_strings]
+    budget_tier: Literal["$", "$$", "$$$", "$$$$"] | None
+    party_size: int | None
+    dining_occasion: str | None
+
+    # Retrieved Context & Routing Metadata
+    candidate_restaurants: list[dict[str, Any]] | None
+    selected_restaurant: dict[str, Any] | None
+    user_intent: (
+        Literal[
+            "restaurant_search",
+            "menu_or_dish_inquiry",
+            "recipe_or_nutrition",
+            "reservation_or_hours",
+            "general_chat",
+        ]
+        | None
+    )
+
+class extracted_peferences(BaseModel):
+    """Structured slots extracted from the latest user message."""
+
+    user_location: str | None = Field(
+        default=None,
+        description=(
+            "City, neighborhood, or zip code mentioned by the user (e.g.,"
+            " 'Downtown', 'Woodlawn', '21207'). Leave null if not mentioned."
+        ),
+    )
+    preferred_cuisines: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cuisines or food styles mentioned (e.g., ['Ramen', 'Italian', 'Indian'])."
+        ),
+    )
+    dietary_restrictions: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Dietary needs, allergies, or preferences (e.g., ['vegan','gluten-free', 'nut allergy'])."
+        ),
+    )
+    budget_tier: Literal["$", "$$", "$$$", "$$$$"] | None = Field(
+        default=None,
+        description="Price tier if implied (e.g., 'cheap' -> '$', 'upscale' -> '$$$').",
+    )
+    party_size: int | None = Field(
+        default=None, description="Number of guests dining if mentioned."
+    )
+    dining_occasion: str | None = Field(
+        default=None,
+        description="Occasion if mentioned (e.g., 'date night', 'quick lunch').",
+    )
+    user_intent: Literal[
+        "restaurant_search",
+        "menu_or_dish_inquiry",
+        "recipe_or_nutrition",
+        "reservation_or_hours",
+        "general_chat",
+    ] = Field(
+        default="general_chat",
+        description="Primary intent of the user's latest message.",
+    )

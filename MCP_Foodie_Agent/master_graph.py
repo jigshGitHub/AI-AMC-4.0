@@ -1,10 +1,12 @@
 """Master graph wiring. Subgraphs are compiled and added as nodes."""
-from langgraph.graph import StateGraph, END
 
-from state import MasterState
+from langgraph.graph import StateGraph, END
+from typing import Annotated, Any, Literal
+from state import MasterState, foodie_agent_state
 from master_nodes import (
     input_guardrail_node,
     reformulator_node,
+    extract_preferences_node,
     orchestrator_node,
     reject_node,
     answer_aggregator_node,
@@ -15,16 +17,24 @@ from subgraphs.discovery_subgraph import build_discovery_subgraph
 from subgraphs.rag_subgraph import build_rag_subgraph
 
 
-def _route_after_input_guard(state: MasterState) -> str:
-    return "reformulator" if state.get("is_safe_input") else "reject"
 
+
+
+
+
+def _route_after_input_guard(state: foodie_agent_state,) -> str:
+    # return "reformulator" if state.get("is_safe_input") else "reject"
+    if state.get("guardrail_status") == "allowed":
+        return "extract_preferences"
+    return "reject"
 
 def build_master_graph():
     g = StateGraph(MasterState)
 
     # Master nodes
     g.add_node("input_guardrail", input_guardrail_node)
-    g.add_node("reformulator", reformulator_node)
+    # g.add_node("reformulator", reformulator_node)
+    g.add_node("extract_preferences", extract_preferences_node)
     g.add_node("orchestrator", orchestrator_node)
     g.add_node("reject", reject_node)
     g.add_node("aggregator", answer_aggregator_node)
@@ -40,10 +50,12 @@ def build_master_graph():
     g.add_conditional_edges(
         "input_guardrail",
         _route_after_input_guard,
-        {"reformulator": "reformulator", "reject": "reject"},
+        #{"reformulator": "reformulator", "reject": "reject"},
+        {"extract_preferences": "extract_preferences", "reject": "reject"},
     )
     g.add_edge("reject", END)
-    g.add_edge("reformulator", "orchestrator")
+    # g.add_edge("reformulator", "orchestrator")
+    g.add_edge("extract_preferences", "orchestrator")
     g.add_edge("orchestrator", "discovery_subgraph")
     g.add_edge("discovery_subgraph", "rag_subgraph")
     g.add_edge("rag_subgraph", "aggregator")
