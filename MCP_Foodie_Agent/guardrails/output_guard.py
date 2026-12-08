@@ -1,6 +1,7 @@
 """Output guardrail — runs after answer aggregation, before tone check."""
 import json
 from llm import llm
+from cofiguration.langchain_framework import get_llm
 
 
 def check_output(answer: str) -> tuple[bool, list[str], str]:
@@ -22,7 +23,7 @@ JSON only:
 
 If is_safe true, cleaned_answer = original (lightly cleaned if needed).
 If is_safe false, cleaned_answer = a safe replacement message."""
-    resp = llm.invoke(prompt).content.strip()
+    resp = get_llm().invoke(prompt).content.strip()
     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         data = json.loads(resp)
