@@ -7,6 +7,7 @@ from guardrails.agentic_guard import check_for_discovery
 from mcp_clients.duckduckgo_client import search as mcp_search
 from llm import llm
 from config import SEARCH_EVAL_THRESHOLD, MAX_RETRIES_PER_SUBGRAPH
+from cofiguration.langchain_framework import get_llm
 
 
 def agentic_guardrail_node(state: MasterState) -> dict:
@@ -54,7 +55,7 @@ User intent: {json.dumps(sq)}
 Results (first 2000 chars): {json.dumps(results)[:2000]}
 
 JSON only: {{"score": 0.0-1.0, "reason": "..."}}"""
-    resp = llm.invoke(prompt).content.strip()
+    resp = get_llm().invoke(prompt).content.strip()
     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         data = json.loads(resp)

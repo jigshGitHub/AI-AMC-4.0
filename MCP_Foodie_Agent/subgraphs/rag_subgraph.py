@@ -6,6 +6,7 @@ from state import MasterState
 from guardrails.agentic_guard import check_for_rag
 from rag.chroma_store import retrieve
 from llm import llm
+from cofiguration.langchain_framework import get_llm
 from config import (
     SEARCH_EVAL_THRESHOLD,
     MAX_RETRIES_PER_SUBGRAPH,
@@ -48,7 +49,7 @@ User query: {state.get("user_query", "")}
 Chunks (first 2000 chars): {ctx[:2000]}
 
 JSON only: {{"score": 0.0-1.0, "reason": "..."}}"""
-    resp = llm.invoke(prompt).content.strip()
+    resp = get_llm().invoke(prompt).content.strip()
     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         data = json.loads(resp)
@@ -71,7 +72,7 @@ Context:
 User question: {state.get("user_query", "")}
 
 Answer:"""
-    return {"rag_answer": llm.invoke(prompt).content.strip()}
+    return {"rag_answer": get_llm().invoke(prompt).content.strip()}
 
 
 def _route_after_search_eval(state: MasterState) -> str:
