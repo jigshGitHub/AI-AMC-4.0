@@ -21,10 +21,10 @@ log = get_logger(__name__)
 def _route_after_input_guard(state: foodie_agent_state,) -> str:
     # return "reformulator" if state.get("is_safe_input") else "reject"
     if state.get("guardrail_status") == "allowed":
-        # return "extract_preferences"
         log.info(f"{state.get('guardrail_reason')}")
-        return "reformulator"
-    return "reject"
+        return "route_preferences"
+        # return "reformulator"
+    return "route_reject"
 
 def build_master_graph():
     g = StateGraph(MasterState)
@@ -32,6 +32,7 @@ def build_master_graph():
     # Master nodes
     g.add_node("input_guardrail", input_guardrail_node)
     g.add_node("reformulator", reformulator_node)
+    g.add_node("preferences", extract_preferences_node)
     g.add_node("orchestrator", orchestrator_node)
     g.add_node("reject", reject_node)
     g.add_node("aggregator", answer_aggregator_node)
@@ -47,10 +48,13 @@ def build_master_graph():
     g.add_conditional_edges(
         "input_guardrail",
         _route_after_input_guard,
-        {"reformulator": "reformulator", "reject": "reject"},
+        #{"reformulator": "reformulator", "reject": "reject"},
+        {"route_preferences": "preferences", "route_reject": "reject"},
+
     )
     g.add_edge("reject", END)
     g.add_edge("reformulator", "orchestrator")
+    g.add_edge("preferences", "orchestrator")
     g.add_edge("orchestrator", "discovery_subgraph")
     g.add_edge("discovery_subgraph", "rag_subgraph")
     g.add_edge("rag_subgraph", "aggregator")

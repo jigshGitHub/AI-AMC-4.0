@@ -26,14 +26,21 @@ st.caption(
     "Real MCP protocol (DuckDuckGo over stdio)  ·  Full guardrail stack"
 )
 
+def _get_code_mtime(folder: Path) -> float:
+    """Return the latest modification timestamp of any .py file in the folder."""
+    return max(
+        (p.stat().st_mtime for p in folder.rglob("*.py")),
+        default=0.0,
+    )
 
 @st.cache_resource
-def _init():
+def _init(_code_mtime: float):
     seed_if_empty()
     return build_master_graph()
 
 
-graph = _init()
+# graph = _init()
+graph = _init(_get_code_mtime(_PROJECT_ROOT))
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -48,17 +55,25 @@ if user_input := st.chat_input("e.g. 'Best biryani in Mumbai under 500'  ·  'Ve
         st.markdown(user_input)
 
     with st.chat_message("assistant"):
+        # with st.status("Running multi-agent pipeline…", expanded=True) as status:
+        #     trace_lines = []
+        #     for event in graph.stream({"user_query": user_input}):
+        #         for node_name, node_state in event.items():
+        #             trace_lines.append(
+        #                 f"**▸ {node_name}** → `{list(node_state.keys())}`"
+        #             )
+        #             st.markdown(trace_lines[-1])
+        #     status.update(label="✓ Pipeline complete", state="complete")
+
+        # result = graph.invoke({"user_query": user_input})
+        result = {}
         with st.status("Running multi-agent pipeline…", expanded=True) as status:
-            trace_lines = []
             for event in graph.stream({"user_query": user_input}):
                 for node_name, node_state in event.items():
-                    trace_lines.append(
-                        f"**▸ {node_name}** → `{list(node_state.keys())}`"
-                    )
-                    st.markdown(trace_lines[-1])
+                    result.update(node_state)
+                    st.markdown(f"**▸ {node_name}** → `{list(node_state.keys())}`")
             status.update(label="✓ Pipeline complete", state="complete")
 
-        result = graph.invoke({"user_query": user_input})
         answer = result.get("final_answer") or result.get("aggregated_answer", "(no answer)")
 
         st.markdown("### Recommendation")

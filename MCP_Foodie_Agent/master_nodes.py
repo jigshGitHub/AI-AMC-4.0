@@ -139,42 +139,56 @@ def route_after_guardrail(state: foodie_agent_state,) -> Literal["extract_prefer
 EXTRACTOR_PROMPT = ChatPromptTemplate.from_messages([
     (
         "system",
-        "You extract dining preferences, constraints, and intent from the"
-        " user's message. Only extract details explicitly stated or clearly"
-        " implied in the latest message; leave unmentioned fields as null or"
-        " empty lists.",
+        """You extract dining preferences, dishes, cuisines, and intent from the user's message.
+
+        Rules:
+        1. Extract specific food items into 'craved_dishes' (e.g., Falafel, Biryani, Pad Thai, Ramen).
+        2. Always infer and populate the parent regional cuisine(s) in 'preferred_cuisines' when a specific dish is mentioned.
+        3. Never put a dish name inside 'preferred_cuisines'.
+        4. Extract dietary needs like 'vegan', 'vegetarian', 'gluten-free', or 'halal' into 'dietary_restrictions'.
+        5. Ignore vague locations like 'in town' or 'near me'.
+
+        Examples:
+        - Input: "FIND THE BEST BIRYANI IN THE TOWN"
+        Output: craved_dishes=["Biryani"], preferred_cuisines=["Indian"], user_location=null, user_intent="restaurant_search"
+        - Input: "looking vegan falafel"
+        Output: craved_dishes=["Falafel"], preferred_cuisines=["Middle Eastern", "Mediterranean"], dietary_restrictions=["vegan"], user_intent="restaurant_search"
+        - Input: "cheap gluten-free tacos in Woodlawn for 4 people"
+        Output: craved_dishes=["Tacos"], preferred_cuisines=["Mexican"], dietary_restrictions=["gluten-free"], budget_tier="$", user_location="Woodlawn", party_size=4, user_intent="restaurant_search\"""",
     ),
     ("human", "{user_query}"),
 ])
 
 def extract_preferences_node(state: foodie_agent_state) -> dict:
+    logger.info(f"extract_preferences_node.user_query:{state['user_query']}")
+
     llm = get_llm()
     extractor_chain = EXTRACTOR_PROMPT | llm.with_structured_output(
         extracted_peferences
     )
 
-    latest_query = state["messages"][-1].content
-
     extracted: extracted_peferences = extractor_chain.invoke(
-        {"user_query": latest_query}
+        {"user_query": state['user_query']}
     )
 
     # Only update scalar fields if newly provided so existing state values aren't overwritten with None
-    updates: dict[str, Any] = {
+    preferences: dict[str, Any] = {
         "user_intent": extracted.user_intent,
+        "craved_dishes": extracted.craved_dishes,
         "preferred_cuisines": extracted.preferred_cuisines,
         "dietary_restrictions": extracted.dietary_restrictions,
     }
     if extracted.user_location:
-        updates["user_location"] = extracted.user_location
+        preferences["user_location"] = extracted.user_location
     if extracted.budget_tier:
-        updates["budget_tier"] = extracted.budget_tier
+        preferences["budget_tier"] = extracted.budget_tier
     if extracted.party_size:
-        updates["party_size"] = extracted.party_size
+        preferences["party_size"] = extracted.party_size
     if extracted.dining_occasion:
-        updates["dining_occasion"] = extracted.dining_occasion
+        preferences["dining_occasion"] = extracted.dining_occasion
 
-    return updates
+    logger.info(f"extract_preferences_node.preferences:{preferences}")
+    return preferences
 
 def input_guardrail_node(state: foodie_agent_state) -> dict:
     # logger.info(f"input_guardrail_node:{state['user_query']}")
@@ -241,25 +255,67 @@ JSON only:
     except Exception:
         sq = {"cuisine": None, "location": None, "dietary": None,
               "budget_max": None, "currency": None}
+
+    logger.info(f"structured_query:{sq}")
+
     return {"structured_query": sq}
 
-def orchestrator_node(state: MasterState) -> dict:
+def orchestrator_node(state: foodie_agent_state) -> dict:
     sq = state.get("structured_query", {})
-    prompt = f"""You orchestrate two subagents:
-- DISCOVERY (web search via MCP) — finds real restaurant candidates
-- RAG (cuisine knowledge base) — provides cuisine/dietary context
 
-Structured query: {json.dumps(sq)}
-Raw user message: "{state.get('user_query', '')}"
+    # Build a dynamic profile summary from persisted state
+    profile_parts = []
+    if state.get("user_location"):
+        profile_parts.append(f"- Location: {state['user_location']}")
+    if state.get("dietary_restrictions"):
+        profile_parts.append(
+            f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
+        )
+    if state.get("preferred_cuisines"):
+        profile_parts.append(
+            f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
+        )
+    if state.get("budget_tier"):
+        profile_parts.append(f"- Budget: {state['budget_tier']}")
+    if state.get("party_size"):
+        profile_parts.append(f"- Party Size: {state['party_size']}")
 
-Almost always call BOTH. Only skip RAG if there's no cuisine/dietary content.
-Only skip DISCOVERY if the query is purely educational ("what is biryani?").
+    profile_context = (
+        "\nKnown User Preferences (respect these automatically):\n"
+        + "\n".join(profile_parts)
+        if profile_parts
+        else ""
+    )
 
-JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": "..."}}"""
-    resp = get_llm().invoke(prompt).content.strip()
+    #  Structured query: {json.dumps(sq)}
+    logger.info(f"orchestrator_node.profile_context:{profile_context}")
+    prompt = f"""You are a knowledgeable, friendly local foodie and dining concierge.
+        Your goal is to help users discover great restaurants, explore cuisines, and navigate dietary preferences and orchestrate two subagents:
+        - DISCOVERY (web search via MCP) — finds real restaurant candidates
+        - RAG (cuisine knowledge base) — provides cuisine/dietary context
+
+        Tailor your recommendations to the user's preferences.
+        {profile_context}
+
+        Raw user message: "{state.get('user_query', '')}"
+
+        Guidelines:
+        - Almost always call BOTH. Only skip RAG if there's no cuisine/dietary content.
+        - Only skip DISCOVERY if the query is purely educational ("what is biryani?").
+        - Keep recommendations concise, appetizing, and structured (highlight dish names, vibe, and dietary suitability).
+        - Remember prior messages in the conversation to answer follow-ups naturally.
+        - Never provide medical diagnoses; frame dietary suggestions strictly around culinary and ingredient preferences.
+
+        Return response in JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": "..."}}"""
+
+    messages = [prompt] + state["messages"]
+    # resp = get_llm().invoke(prompt).content.strip()
+    resp = get_llm().invoke(messages).content.strip()
     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         data = json.loads(resp)
+        logger.info(f"orchestrator_node.data:{data}")
+
         return {
             "use_discovery": bool(data.get("use_discovery", True)),
             "use_rag": bool(data.get("use_rag", True)),

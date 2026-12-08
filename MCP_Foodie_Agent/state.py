@@ -94,10 +94,11 @@ class foodie_agent_state(GuardrailState):
     # tone check
     final_answer: str
 
-    
+
     # User Preferences & Slot-Filling (persisted via checkpointer)
     user_location: str | None
     preferred_cuisines: Annotated[list[str] | None, merge_unique_strings]
+    craved_dishes: Annotated[list[str] | None, merge_unique_strings]  # <-- New field for specific dishes
     dietary_restrictions: Annotated[list[str] | None, merge_unique_strings]
     budget_tier: Literal["$", "$$", "$$$", "$$$$"] | None
     party_size: int | None
@@ -122,21 +123,23 @@ class extracted_peferences(BaseModel):
 
     user_location: str | None = Field(
         default=None,
-        description=(
-            "City, neighborhood, or zip code mentioned by the user (e.g.,"
-            " 'Downtown', 'Woodlawn', '21207'). Leave null if not mentioned."
-        ),
+        description=("City, neighborhood, or zip code mentioned (e.g., 'Downtown','City'). Ignore generic phrases like 'in the town' or 'nearby'."),
     )
     preferred_cuisines: list[str] = Field(
         default_factory=list,
-        description=(
-            "Cuisines or food styles mentioned (e.g., ['Ramen', 'Italian', 'Indian'])."
+        description=("Broad regional or culinary categories ONLY (e.g., 'Indian', 'Italian', 'Japanese', 'Mexican','Middle Eastern','Mediterranean'). NEVER put specific dish names here."
+          " If a specific dish is mentioned (like Biryani or Ramen or pasta), map it to its parent cuisine (e.g., 'Indian' or 'Japanese' or 'Italian')."
+      ),
+    )
+    craved_dishes: list[str] = Field(
+        default_factory=list,
+        description=("Specific dishes, menu items, or food/drink items requested (e.g., 'Biryani', 'Margherita Pizza', 'Tonkotsu Ramen', 'Tacos', 'Chalupa', 'Falafel')."
         ),
     )
     dietary_restrictions: list[str] = Field(
         default_factory=list,
         description=(
-            "Dietary needs, allergies, or preferences (e.g., ['vegan','gluten-free', 'nut allergy'])."
+            "Dietary needs, allergies, or preferences (e.g., ['vegan','gluten-free', 'nut allergy', 'halal'])."
         ),
     )
     budget_tier: Literal["$", "$$", "$$$", "$$$$"] | None = Field(
@@ -148,7 +151,7 @@ class extracted_peferences(BaseModel):
     )
     dining_occasion: str | None = Field(
         default=None,
-        description="Occasion if mentioned (e.g., 'date night', 'quick lunch').",
+        description="Occasion if mentioned (e.g., 'date night', 'quick lunch', 'brunch').",
     )
     user_intent: Literal[
         "restaurant_search",
@@ -156,6 +159,7 @@ class extracted_peferences(BaseModel):
         "recipe_or_nutrition",
         "reservation_or_hours",
         "general_chat",
+        "order_food",
     ] = Field(
         default="general_chat",
         description="Primary intent of the user's latest message.",
