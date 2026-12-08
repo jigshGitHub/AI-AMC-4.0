@@ -1,7 +1,7 @@
 """Shared state TypedDict for master graph and all subgraphs."""
 from __future__ import annotations
 from typing import TypedDict, Annotated, Any, Literal
-from MCP_Foodie_Agent.guardrails.input_guard import GuardrailState
+from guardrails.input_guard import GuardrailState
 from pydantic import BaseModel, Field
 class MasterState(TypedDict, total=False):
     # input
@@ -58,6 +58,43 @@ def merge_unique_strings(existing: list[str] | None, new: list[str] | None) -> l
 
 
 class foodie_agent_state(GuardrailState):
+    # input
+    user_query: str
+
+    # input guardrail
+    is_safe_input: bool
+    input_rejection_reason: str
+
+    # reformulator
+    structured_query: dict  # {cuisine, location, dietary, budget, currency}
+
+    # orchestrator decisions
+    use_discovery: bool
+    use_rag: bool
+    orchestrator_reasoning: str
+
+    # discovery subgraph outputs
+    discovery_results: list
+    discovery_score: float
+    discovery_retry_count: int
+
+    # rag subgraph outputs
+    rag_context: str
+    rag_score: float
+    rag_answer: str
+    rag_retry_count: int
+
+    # aggregation
+    aggregated_answer: str
+
+    # output guardrail
+    is_safe_output: bool
+    output_warnings: list
+
+    # tone check
+    final_answer: str
+
+    
     # User Preferences & Slot-Filling (persisted via checkpointer)
     user_location: str | None
     preferred_cuisines: Annotated[list[str] | None, merge_unique_strings]

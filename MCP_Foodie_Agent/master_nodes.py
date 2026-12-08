@@ -3,7 +3,7 @@ aggregator, output guard, tone check, reject."""
 import json
 from typing import Annotated, Any, Literal
 from state import MasterState, foodie_agent_state,extracted_peferences
-# from guardrails.input_guard import check_input
+from guardrails.input_guard import check_input
 from guardrails.output_guard import check_output
 from guardrails.tone_check import enforce_tone
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -11,8 +11,11 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from MCP_Foodie_Agent.guardrails.input_guard import InputGuardrail
 from cofiguration.langchain_framework import get_agent
+from cofiguration.applogging import get_logger
 from langchain_core.prompts import ChatPromptTemplate
 from cofiguration.langchain_framework import get_llm
+
+logger = get_logger(__name__)
 # Define the Guardrail Prompt Template
 FOODIE_GUARDRAIL_SYSTEM_PROMPT = """You are a strict input guardrail for a food and restaurant recommendation assistant.
 Your sole task is to classify the latest user message inside <user_query> using the recent <conversation_history> for context.
@@ -144,8 +147,6 @@ EXTRACTOR_PROMPT = ChatPromptTemplate.from_messages([
     ("human", "{user_query}"),
 ])
 
-
-
 def extract_preferences_node(state: foodie_agent_state) -> dict:
     llm = get_llm()
     extractor_chain = EXTRACTOR_PROMPT | llm.with_structured_output(
@@ -175,12 +176,15 @@ def extract_preferences_node(state: foodie_agent_state) -> dict:
 
     return updates
 
-
-
 def input_guardrail_node(state: foodie_agent_state) -> dict:
-    #is_safe, reason = check_input(state["user_query"])
-    #return {"is_safe_input": is_safe, "input_rejection_reason": reason}
+    # logger.info(f"input_guardrail_node:{state['user_query']}")
+    # is_safe, reason = check_input(state["user_query"])
+    # return {"is_safe_input": is_safe, "input_rejection_reason": reason}
 
+
+    ################################################
+    # New implementation
+    ################################################
     foodie_guardrail = InputGuardrail(
         system_prompt=FOODIE_GUARDRAIL_SYSTEM_PROMPT,
         off_topic_message=(
@@ -230,7 +234,7 @@ Query: "{state['user_query']}"
 JSON only:
 {{"cuisine": "...", "location": "...", "dietary": "veg|non-veg|vegan|null",
   "budget_max": <number or null>, "currency": "INR|USD|SGD|null"}}"""
-    resp = llm.invoke(prompt).content.strip()
+    resp = get_llm().invoke(prompt).content.strip()
     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         sq = json.loads(resp)
@@ -238,7 +242,6 @@ JSON only:
         sq = {"cuisine": None, "location": None, "dietary": None,
               "budget_max": None, "currency": None}
     return {"structured_query": sq}
-
 
 def orchestrator_node(state: MasterState) -> dict:
     sq = state.get("structured_query", {})
@@ -253,7 +256,7 @@ Almost always call BOTH. Only skip RAG if there's no cuisine/dietary content.
 Only skip DISCOVERY if the query is purely educational ("what is biryani?").
 
 JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": "..."}}"""
-    resp = llm.invoke(prompt).content.strip()
+    resp = get_llm().invoke(prompt).content.strip()
     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         data = json.loads(resp)
@@ -265,15 +268,14 @@ JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": ".
     except Exception:
         return {"use_discovery": True, "use_rag": True, "orchestrator_reasoning": "default both"}
 
-
-def reject_node(state: MasterState) -> dict:
+def reject_node(state: foodie_agent_state) -> dict:
     return {
         "final_answer": (
             "I can only help with restaurant and food questions. "
-            f"({state.get('input_rejection_reason', 'off-topic')})"
+            f"({state.get('guardrail_status')}) "
+            f"({state.get('guardrail_reason')}) "
         )
     }
-
 
 def answer_aggregator_node(state: MasterState) -> dict:
     discovery = state.get("discovery_results", [])
@@ -300,8 +302,7 @@ Write a recommendation that:
 4. Uses markdown for clarity
 
 Do not invent restaurants not present in the discovery results."""
-    return {"aggregated_answer": llm.invoke(prompt).content.strip()}
-
+    return {"aggregated_answer": get_llm().invoke(prompt).content.strip()}
 
 def output_guardrail_node(state: MasterState) -> dict:
     answer = state.get("aggregated_answer", "")
@@ -311,7 +312,6 @@ def output_guardrail_node(state: MasterState) -> dict:
         "output_warnings": warnings,
         "aggregated_answer": cleaned,
     }
-
 
 def tone_node(state: MasterState) -> dict:
     return {"final_answer": enforce_tone(state.get("aggregated_answer", ""))}
