@@ -238,14 +238,14 @@ class InputGuardrail:
     """Synchronous guardrail node."""
     latest_query = state["messages"][-1].content
     history_str = self.format_recent_history(state["messages"])
-    logger.info(f"input_guardrail_node.latest_query:{latest_query}")
-    logger.info(f"input_guardrail_node.history_str:{history_str}")
+    # logger.info(f"input_guardrail_node.latest_query:{latest_query}")
+    # logger.info(f"input_guardrail_node.history_str:{history_str}")
 
     try:
       decision: guardrail_decision = self.guardrail_chain.invoke(
           {"history": history_str, "user_query": latest_query}
       )
-      logger.info(f"input_guardrail_node.decision:{decision}")
+      # logger.info(f"input_guardrail_node.decision:{decision}")
       status, reason = decision.status, decision.reason
     except BadRequestError as e:
       status, reason = self._handle_bad_request(e)
