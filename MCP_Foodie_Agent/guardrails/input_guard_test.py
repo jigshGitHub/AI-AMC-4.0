@@ -324,11 +324,11 @@ if __name__ == "__main__":
     workflow.add_edge("extract_preferences", "foodie_agent")
     workflow.add_edge("foodie_agent", END)
 
-    DB_DIR = Path("data")
-    DB_DIR.mkdir(parents=True, exist_ok=True)
-    DB_PATH = str(DB_DIR / "foodie_sessions.db")
 
     # 1. Create the SQLite connection (auto-creates foodie_sessions.db if missing)
+    # DB_DIR = Path("data")
+    # DB_DIR.mkdir(parents=True, exist_ok=True)
+    # DB_PATH = str(DB_DIR / "foodie_sessions.db")
     # conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 
     # # Optional: Enable Write-Ahead Logging (WAL) for better concurrent read/write performance
