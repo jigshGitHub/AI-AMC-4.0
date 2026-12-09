@@ -17,8 +17,9 @@ httpx # Async HTTP client (required by MCP)
 fastmcp
 
 
-#streamlit
+streamlit
 duckduckgo-search
+ddgs
 langchain-azure-ai
 azure-identity
 
@@ -52,3 +53,8 @@ pdfplumber
 # pytest>=7.0
 
 matplotlib
+langgraph-checkpoint-sqlite
+watchdog
+streamlit-js-eval
+reverse_geocoder
+
