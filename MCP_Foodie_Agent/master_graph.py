@@ -26,8 +26,8 @@ def _route_after_input_guard(state: foodie_agent_state,) -> str:
         # return "reformulator"
     return "route_reject"
 
-def build_master_graph():
-    g = StateGraph(MasterState)
+def build_master_graph(checkpointer=None):
+    g = StateGraph(foodie_agent_state)
 
     # Master nodes
     g.add_node("input_guardrail", input_guardrail_node)
@@ -53,13 +53,14 @@ def build_master_graph():
 
     )
     g.add_edge("reject", END)
-    g.add_edge("reformulator", "orchestrator")
-    g.add_edge("preferences", "orchestrator")
-    g.add_edge("orchestrator", "discovery_subgraph")
-    g.add_edge("discovery_subgraph", "rag_subgraph")
-    g.add_edge("rag_subgraph", "aggregator")
-    g.add_edge("aggregator", "output_guardrail")
-    g.add_edge("output_guardrail", "tone")
-    g.add_edge("tone", END)
+    # g.add_edge("reformulator", "orchestrator")
+    g.add_edge("preferences", END)
+    # g.add_edge("preferences", "orchestrator")
+    # g.add_edge("orchestrator", "discovery_subgraph")
+    # g.add_edge("discovery_subgraph", "rag_subgraph")
+    # g.add_edge("rag_subgraph", "aggregator")
+    # g.add_edge("aggregator", "output_guardrail")
+    # g.add_edge("output_guardrail", "tone")
+    # g.add_edge("tone", END)
 
-    return g.compile()
+    return g.compile(checkpointer=checkpointer)

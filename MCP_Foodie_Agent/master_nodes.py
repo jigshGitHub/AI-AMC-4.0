@@ -178,8 +178,9 @@ def extract_preferences_node(state: foodie_agent_state) -> dict:
         "preferred_cuisines": extracted.preferred_cuisines,
         "dietary_restrictions": extracted.dietary_restrictions,
     }
-    if extracted.user_location:
-        preferences["user_location"] = extracted.user_location
+    active_location = extracted.user_location or state.get("user_location")
+    if active_location :
+        preferences["user_location"] = active_location
     if extracted.budget_tier:
         preferences["budget_tier"] = extracted.budget_tier
     if extracted.party_size:
