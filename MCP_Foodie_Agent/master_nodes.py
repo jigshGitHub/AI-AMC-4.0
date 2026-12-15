@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 #from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from MCP_Foodie_Agent.guardrails.input_guard import InputGuardrail
+from MCP_Foodie_Agent.guardrails.models.orchestrator_plan import orchestrator_plan
 from cofiguration.langchain_framework import get_agent
 from cofiguration.applogging import get_logger
 from langchain_core.prompts import ChatPromptTemplate
@@ -261,69 +262,157 @@ JSON only:
 
     return {"structured_query": sq}
 
+ORCHESTRATOR_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        """You are the routing orchestrator for a multi-agent food and restaurant assistant.
+            Your ONLY task is to decide which specialized subagents to invoke for the user's request.
+
+            <subagents>
+            - DISCOVERY (Web search via MCP): Finds live restaurant candidates, locations, ratings, hours, and local availability.
+            - RAG (Cuisine & dietary knowledge base): Provides dish explanations, flavor profiles, ingredient details, and dietary/allergen compatibility.
+            </subagents>
+
+            <routing_rules>
+            1. Default to calling BOTH (use_discovery=true, use_rag=true) for general restaurant or dish discovery (e.g., "Best vegan biryani in Mumbai").
+            2. Skip DISCOVERY (use_discovery=false, use_rag=true) ONLY when the query is purely educational, recipe-focused, or conceptual (e.g., "What is the difference between Hyderabadi and Lucknowi biryani?").
+            3. Skip RAG (use_discovery=true, use_rag=false) ONLY for pure venue logistics like hours, phone numbers, or addresses of a specific named restaurant.
+            4. Never set both to false; if unsure, set both to true.
+            </routing_rules>""",
+    ),
+    (
+        "human",
+        "<user_profile>\n{profile_context}\n</user_profile>\n\n"
+        "<detected_intent>{user_intent}</detected_intent>\n\n"
+        "<user_query>\n{user_query}\n</user_query>",
+    ),
+])
+
 def orchestrator_node(state: foodie_agent_state) -> dict:
-    sq = state.get("structured_query", {})
-
-    # Build a dynamic profile summary from persisted state
-    profile_parts = []
-    if state.get("user_location"):
-        profile_parts.append(f"- Location: {state['user_location']}")
-    if state.get("dietary_restrictions"):
-        profile_parts.append(
-            f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
-        )
-    if state.get("preferred_cuisines"):
-        profile_parts.append(
-            f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
-        )
-    if state.get("budget_tier"):
-        profile_parts.append(f"- Budget: {state['budget_tier']}")
-    if state.get("party_size"):
-        profile_parts.append(f"- Party Size: {state['party_size']}")
-
-    profile_context = (
-        "\nKnown User Preferences (respect these automatically):\n"
-        + "\n".join(profile_parts)
-        if profile_parts
-        else ""
+  """Decides whether to invoke discovery_subgraph, rag_subgraph, or both."""
+  profile_parts = []
+  if state.get("user_location"):
+    profile_parts.append(f"- Location: {state['user_location']}")
+  if state.get("craved_dishes"):
+    profile_parts.append(
+        f"- Craved Dishes: {', '.join(state['craved_dishes'])}"
     )
+  if state.get("preferred_cuisines"):
+    profile_parts.append(
+        f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
+    )
+  if state.get("dietary_restrictions"):
+    profile_parts.append(
+        f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
+    )
+  if state.get("budget_tier"):
+    profile_parts.append(f"- Budget: {state['budget_tier']}")
+  if state.get("party_size"):
+    profile_parts.append(f"- Party Size: {state['party_size']}")
 
-    #  Structured query: {json.dumps(sq)}
-    logger.info(f"orchestrator_node.profile_context:{profile_context}")
-    prompt = f"""You are a knowledgeable, friendly local foodie and dining concierge.
-        Your goal is to help users discover great restaurants, explore cuisines, and navigate dietary preferences and orchestrate two subagents:
-        - DISCOVERY (web search via MCP) — finds real restaurant candidates
-        - RAG (cuisine knowledge base) — provides cuisine/dietary context
+  profile_context = (
+      "\n".join(profile_parts)
+      if profile_parts
+      else "No specific preferences saved yet."
+  )
+  user_intent = state.get("user_intent") or "unknown"
+  user_query = state.get("user_query", "")
 
-        Tailor your recommendations to the user's preferences.
-        {profile_context}
+  logger.info(f"orchestrator_node.profile_context:\n{profile_context}")
 
-        Raw user message: "{state.get('user_query', '')}"
+  try:
+    llm = get_llm()
+    chain = ORCHESTRATOR_PROMPT | llm.with_structured_output(orchestrator_plan)
+    plan: orchestrator_plan = chain.invoke({
+        "profile_context": profile_context,
+        "user_intent": user_intent,
+        "user_query": user_query,
+    })
 
-        Guidelines:
-        - Almost always call BOTH. Only skip RAG if there's no cuisine/dietary content.
-        - Only skip DISCOVERY if the query is purely educational ("what is biryani?").
-        - Keep recommendations concise, appetizing, and structured (highlight dish names, vibe, and dietary suitability).
-        - Remember prior messages in the conversation to answer follow-ups naturally.
-        - Never provide medical diagnoses; frame dietary suggestions strictly around culinary and ingredient preferences.
+    # Safety guard: ensure at least one subagent runs
+    use_discovery = plan.use_discovery
+    use_rag = plan.use_rag
+    if not use_discovery and not use_rag:
+      use_discovery, use_rag = True, True
 
-        Return response in JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": "..."}}"""
+    result = {
+        "use_discovery": use_discovery,
+        "use_rag": use_rag,
+        "orchestrator_reasoning": plan.reasoning,
+    }
+    logger.info(f"orchestrator_node.decision: {result}")
+    return result
 
-    messages = [prompt] + state["messages"]
-    # resp = get_llm().invoke(prompt).content.strip()
-    resp = get_llm().invoke(messages).content.strip()
-    resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    try:
-        data = json.loads(resp)
-        logger.info(f"orchestrator_node.data:{data}")
+  except Exception as e:
+    logger.warning(f"orchestrator_node fallback due to error: {e}")
+    return {
+        "use_discovery": True,
+        "use_rag": True,
+        "orchestrator_reasoning": "Fallback: defaulted to both subagents.",
+    }
+# def orchestrator_node(state: foodie_agent_state) -> dict:
+#     sq = state.get("structured_query", {})
 
-        return {
-            "use_discovery": bool(data.get("use_discovery", True)),
-            "use_rag": bool(data.get("use_rag", True)),
-            "orchestrator_reasoning": str(data.get("reasoning", "")),
-        }
-    except Exception:
-        return {"use_discovery": True, "use_rag": True, "orchestrator_reasoning": "default both"}
+#     # Build a dynamic profile summary from persisted state
+#     profile_parts = []
+#     if state.get("user_location"):
+#         profile_parts.append(f"- Location: {state['user_location']}")
+#     if state.get("dietary_restrictions"):
+#         profile_parts.append(
+#             f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
+#         )
+#     if state.get("preferred_cuisines"):
+#         profile_parts.append(
+#             f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
+#         )
+#     if state.get("budget_tier"):
+#         profile_parts.append(f"- Budget: {state['budget_tier']}")
+#     if state.get("party_size"):
+#         profile_parts.append(f"- Party Size: {state['party_size']}")
+
+#     profile_context = (
+#         "\nKnown User Preferences (respect these automatically):\n"
+#         + "\n".join(profile_parts)
+#         if profile_parts
+#         else ""
+#     )
+
+#     #  Structured query: {json.dumps(sq)}
+#     logger.info(f"orchestrator_node.profile_context:{profile_context}")
+#     prompt = f"""You are a knowledgeable, friendly local foodie and dining concierge.
+#         Your goal is to help users discover great restaurants, explore cuisines, and navigate dietary preferences and orchestrate two subagents:
+#         - DISCOVERY (web search via MCP) — finds real restaurant candidates
+#         - RAG (cuisine knowledge base) — provides cuisine/dietary context
+
+#         Tailor your recommendations to the user's preferences.
+#         {profile_context}
+
+#         Raw user message: "{state.get('user_query', '')}"
+
+#         Guidelines:
+#         - Almost always call BOTH. Only skip RAG if there's no cuisine/dietary content.
+#         - Only skip DISCOVERY if the query is purely educational ("what is biryani?").
+#         - Keep recommendations concise, appetizing, and structured (highlight dish names, vibe, and dietary suitability).
+#         - Remember prior messages in the conversation to answer follow-ups naturally.
+#         - Never provide medical diagnoses; frame dietary suggestions strictly around culinary and ingredient preferences.
+
+#         Return response in JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": "..."}}"""
+
+#     messages = [prompt] + state["messages"]
+#     # resp = get_llm().invoke(prompt).content.strip()
+#     resp = get_llm().invoke(messages).content.strip()
+#     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+#     try:
+#         data = json.loads(resp)
+#         logger.info(f"orchestrator_node.data:{data}")
+
+#         return {
+#             "use_discovery": bool(data.get("use_discovery", True)),
+#             "use_rag": bool(data.get("use_rag", True)),
+#             "orchestrator_reasoning": str(data.get("reasoning", "")),
+#         }
+#     except Exception:
+#         return {"use_discovery": True, "use_rag": True, "orchestrator_reasoning": "default both"}
 
 def reject_node(state: foodie_agent_state) -> dict:
     return {

@@ -25,6 +25,17 @@ def _route_after_input_guard(state: foodie_agent_state,) -> str:
         return "route_preferences"
         # return "reformulator"
     return "route_reject"
+def _route_after_orchestrator(state: foodie_agent_state,) -> Literal["discovery_subgraph", "rag_subgraph", "aggregator"]:
+  if state.get("use_discovery", True):
+    return "discovery_subgraph"
+  if state.get("use_rag", True):
+    return "rag_subgraph"
+  return "aggregator"
+
+def _route_after_discovery(state: foodie_agent_state,) -> Literal["rag_subgraph", "aggregator"]:
+  if state.get("use_rag", True):
+    return "rag_subgraph"
+  return "aggregator"
 
 def build_master_graph(checkpointer=None):
     g = StateGraph(foodie_agent_state)
@@ -54,13 +65,31 @@ def build_master_graph(checkpointer=None):
     )
     g.add_edge("reject", END)
     # g.add_edge("reformulator", "orchestrator")
-    g.add_edge("preferences", END)
-    # g.add_edge("preferences", "orchestrator")
+    g.add_edge("preferences", "orchestrator")
+
+    g.add_conditional_edges(
+        "orchestrator",
+        _route_after_orchestrator,
+        {
+            "discovery_subgraph": "discovery_subgraph",
+            "rag_subgraph": "rag_subgraph",
+            "aggregator": "aggregator",
+        },
+    )
+    g.add_conditional_edges(
+        "discovery_subgraph",
+        _route_after_discovery,
+        {
+            "rag_subgraph": "rag_subgraph",
+            "aggregator": "aggregator",
+        },
+    )
+
     # g.add_edge("orchestrator", "discovery_subgraph")
     # g.add_edge("discovery_subgraph", "rag_subgraph")
-    # g.add_edge("rag_subgraph", "aggregator")
-    # g.add_edge("aggregator", "output_guardrail")
-    # g.add_edge("output_guardrail", "tone")
-    # g.add_edge("tone", END)
+    g.add_edge("rag_subgraph", "aggregator")
+    g.add_edge("aggregator", "output_guardrail")
+    g.add_edge("output_guardrail", "tone")
+    g.add_edge("tone", END)
 
     return g.compile(checkpointer=checkpointer)
