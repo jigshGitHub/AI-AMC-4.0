@@ -2,11 +2,10 @@
 from cofiguration.applogging import get_logger
 
 from langgraph.graph import StateGraph, END
-from typing import Annotated, Any, Literal
-from state import MasterState, foodie_agent_state
+from typing import Literal
+from state import foodie_agent_state
 from master_nodes import (
     input_guardrail_node,
-    reformulator_node,
     extract_preferences_node,
     orchestrator_node,
     reject_node,
@@ -42,7 +41,6 @@ def build_master_graph(checkpointer=None):
 
     # Master nodes
     g.add_node("input_guardrail", input_guardrail_node)
-    g.add_node("reformulator", reformulator_node)
     g.add_node("preferences", extract_preferences_node)
     g.add_node("orchestrator", orchestrator_node)
     g.add_node("reject", reject_node)
@@ -64,7 +62,6 @@ def build_master_graph(checkpointer=None):
 
     )
     g.add_edge("reject", END)
-    # g.add_edge("reformulator", "orchestrator")
     g.add_edge("preferences", "orchestrator")
 
     g.add_conditional_edges(
@@ -85,8 +82,6 @@ def build_master_graph(checkpointer=None):
         },
     )
 
-    # g.add_edge("orchestrator", "discovery_subgraph")
-    # g.add_edge("discovery_subgraph", "rag_subgraph")
     g.add_edge("rag_subgraph", "aggregator")
     g.add_edge("aggregator", "output_guardrail")
     g.add_edge("output_guardrail", "tone")

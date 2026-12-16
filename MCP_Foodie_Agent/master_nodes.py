@@ -1,14 +1,13 @@
 """Master-level node functions: input guard, reformulator, orchestrator,
 aggregator, output guard, tone check, reject."""
 import json
-from typing import Annotated, Any, Literal
-from state import MasterState, foodie_agent_state,extracted_peferences
-from guardrails.input_guard import check_input
+from typing import Any, Literal
+from state import foodie_agent_state,extracted_peferences
 from guardrails.output_guard import check_output
 from guardrails.tone_check import enforce_tone
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 #from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.graph import END, START, StateGraph
+from langgraph.graph import END
 from MCP_Foodie_Agent.guardrails.input_guard import InputGuardrail
 from MCP_Foodie_Agent.guardrails.models.orchestrator_plan import orchestrator_plan
 from cofiguration.langchain_framework import get_agent
@@ -17,7 +16,9 @@ from langchain_core.prompts import ChatPromptTemplate
 from cofiguration.langchain_framework import get_llm
 
 logger = get_logger(__name__)
-# Define the Guardrail Prompt Template
+# =====================================================================
+# Input Guardrail Setup (Single Reusable Instance)
+# =====================================================================
 FOODIE_GUARDRAIL_SYSTEM_PROMPT = """You are a strict input guardrail for a food and restaurant recommendation assistant.
 Your sole task is to classify the latest user message inside <user_query> using the recent <conversation_history> for context.
 
@@ -53,7 +54,6 @@ foodie_guardrail = InputGuardrail(
         " food, dining, and restaurants."
     ),
 )
-
 # # Define Sample Tools for the Foodie Agent
 # @tool
 # def search_restaurants(
@@ -114,7 +114,48 @@ FOODIE_SYSTEM_PROMPT = SystemMessage(
     - Never provide medical diagnoses; frame dietary suggestions strictly around culinary and ingredient preferences."""
 )
 
-# 3. Implement the Node Logic (with Built-in Tool Execution Loop)
+def input_guardrail_node(state: foodie_agent_state) -> dict:
+    """Runs PII redaction in-place and evaluates topic/safety with full conversation history."""
+    working_state = dict(state)
+    messages = list(working_state.get("messages") or [])
+
+    # Ensure the latest user_query is present as a HumanMessage
+    if not messages or not isinstance(messages[-1], HumanMessage):
+        messages.append(HumanMessage(content=working_state.get("user_query", "")))
+    working_state["messages"] = messages
+
+    # Run PII redaction directly (preserves full conversation history)
+    pii_updates = foodie_guardrail.pii_redact_node(working_state)
+    if pii_updates.get("messages"):
+        # Replace the last HumanMessage in working_state with the redacted message
+        working_state["messages"] = messages[:-1] + pii_updates["messages"]
+
+    redacted_query = working_state["messages"][-1].content
+
+    # Run LLM guardrail using full history + redacted query
+    guard_updates = foodie_guardrail.input_guardrail_node(working_state)
+
+    # Combine updates and overwrite user_query with redacted text so downstream nodes never see PII
+    combined_updates: dict[str, Any] = {
+        "user_query": redacted_query,
+        "pii_detected": pii_updates.get("pii_detected", []),
+        "pii_redacted": pii_updates.get("pii_redacted", False),
+        "guardrail_status": guard_updates.get("guardrail_status"),
+        "guardrail_reason": guard_updates.get("guardrail_reason"),
+    }
+
+    # Propagate redacted HumanMessage (in-place via ID) and any guardrail rejection AIMessage
+    out_messages = []
+    if pii_updates.get("messages"):
+        out_messages.extend(pii_updates["messages"])
+    if guard_updates.get("messages"):
+        out_messages.extend(guard_updates["messages"])
+    if out_messages:
+        combined_updates["messages"] = out_messages
+
+    return combined_updates
+
+# Implement the Node Logic (with Built-in Tool Execution Loop)
 def foodie_agent_node(state: foodie_agent_state) -> dict:
     """Invokes the pre-built foodie agent and appends only the newly generated messages to state."""
     # Build the input message list with the system prompt + existing state history
@@ -137,6 +178,9 @@ def route_after_guardrail(state: foodie_agent_state,) -> Literal["extract_prefer
     return "extract_preferences"
   return END
 
+# =====================================================================
+# Preference & Intent Extraction Node
+# =====================================================================
 EXTRACTOR_PROMPT = ChatPromptTemplate.from_messages([
     (
         "system",
@@ -192,76 +236,9 @@ def extract_preferences_node(state: foodie_agent_state) -> dict:
     logger.info(f"extract_preferences_node.preferences:{preferences}")
     return preferences
 
-def input_guardrail_node(state: foodie_agent_state) -> dict:
-    # logger.info(f"input_guardrail_node:{state['user_query']}")
-    # is_safe, reason = check_input(state["user_query"])
-    # return {"is_safe_input": is_safe, "input_rejection_reason": reason}
-
-
-    ################################################
-    # New implementation
-    ################################################
-    foodie_guardrail = InputGuardrail(
-        system_prompt=FOODIE_GUARDRAIL_SYSTEM_PROMPT,
-        off_topic_message=(
-            "I'm a food and restaurant assistant, so I can't help with that topic."
-            " Ask me about restaurants, recipes, cuisines, or dietary options!"
-        ),
-        unsafe_message=(
-            "I cannot process that request. Please keep your questions focused on"
-            " food, dining, and restaurants."
-        ),
-    )
-    workflow = StateGraph(foodie_agent_state)
-    workflow.add_node("pii_redact", foodie_guardrail.pii_redact_node)
-    workflow.add_node("input_guardrail", foodie_guardrail.input_guardrail_node)
-
-    workflow.add_edge(START, "pii_redact")
-    workflow.add_edge("pii_redact", "input_guardrail")
-    workflow.add_edge("input_guardrail", END)
-
-    # Persist state across turns & restarts using SQLite
-    # Note: For async graphs (ainvoke), use `AsyncSqliteSaver.from_conn_string("foodie_sessions.db")`
-    # conn = sqlite3.connect("foodie_sessions.db", check_same_thread=False)
-    # checkpointer = SqliteSaver(conn)
-
-    # Thread ID uniquely identifies a user's conversation session
-    # config = {"configurable": {"thread_id": "user_session_42"}}
-
-    #app = workflow.compile(checkpointer=checkpointer)
-    app = workflow.compile()
-
-    return app.invoke(
-        {
-            "messages": [
-                HumanMessage(
-                    content=state["user_query"]
-                )
-            ]
-        },
-        # config=config,
-    )
-
-def reformulator_node(state: MasterState) -> dict:
-    prompt = f"""Extract structured intent from this restaurant query.
-
-Query: "{state['user_query']}"
-
-JSON only:
-{{"cuisine": "...", "location": "...", "dietary": "veg|non-veg|vegan|null",
-  "budget_max": <number or null>, "currency": "INR|USD|SGD|null"}}"""
-    resp = get_llm().invoke(prompt).content.strip()
-    resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    try:
-        sq = json.loads(resp)
-    except Exception:
-        sq = {"cuisine": None, "location": None, "dietary": None,
-              "budget_max": None, "currency": None}
-
-    logger.info(f"structured_query:{sq}")
-
-    return {"structured_query": sq}
-
+# =====================================================================
+# Orchestrator Node (Resets Per-Turn Subgraph State + Routes)
+# =====================================================================
 ORCHESTRATOR_PROMPT = ChatPromptTemplate.from_messages([
     (
         "system",
@@ -288,176 +265,156 @@ ORCHESTRATOR_PROMPT = ChatPromptTemplate.from_messages([
     ),
 ])
 
+def _build_profile_summary(state: foodie_agent_state) -> str:
+    parts = []
+    if state.get("user_location"):
+        parts.append(f"- Location: {state['user_location']}")
+    if state.get("craved_dishes"):
+        parts.append(f"- Craved Dishes: {', '.join(state['craved_dishes'])}")
+    if state.get("preferred_cuisines"):
+        parts.append(
+            f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
+        )
+    if state.get("dietary_restrictions"):
+        parts.append(
+            f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
+        )
+    if state.get("budget_tier"):
+        parts.append(f"- Budget: {state['budget_tier']}")
+    if state.get("party_size"):
+        parts.append(f"- Party Size: {state['party_size']}")
+    return "\n".join(parts) if parts else "No specific preferences saved yet."
+
 def orchestrator_node(state: foodie_agent_state) -> dict:
-  """Decides whether to invoke discovery_subgraph, rag_subgraph, or both."""
-  profile_parts = []
-  if state.get("user_location"):
-    profile_parts.append(f"- Location: {state['user_location']}")
-  if state.get("craved_dishes"):
-    profile_parts.append(
-        f"- Craved Dishes: {', '.join(state['craved_dishes'])}"
-    )
-  if state.get("preferred_cuisines"):
-    profile_parts.append(
-        f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
-    )
-  if state.get("dietary_restrictions"):
-    profile_parts.append(
-        f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
-    )
-  if state.get("budget_tier"):
-    profile_parts.append(f"- Budget: {state['budget_tier']}")
-  if state.get("party_size"):
-    profile_parts.append(f"- Party Size: {state['party_size']}")
+    """Decides whether to invoke discovery_subgraph, rag_subgraph, or both."""
+    profile_context = _build_profile_summary(state)
+    user_intent = state.get("user_intent") or "unknown"
+    user_query = state.get("user_query", "")
 
-  profile_context = (
-      "\n".join(profile_parts)
-      if profile_parts
-      else "No specific preferences saved yet."
-  )
-  user_intent = state.get("user_intent") or "unknown"
-  user_query = state.get("user_query", "")
+    logger.info(f"orchestrator_node.profile_context:\n{profile_context}")
 
-  logger.info(f"orchestrator_node.profile_context:\n{profile_context}")
+    use_discovery, use_rag, reasoning = (
+        True,
+        True,
+        "Defaulted to both subagents.",
+        )
+    try:
+        chain = ORCHESTRATOR_PROMPT | get_llm().with_structured_output(orchestrator_plan)
+        plan: orchestrator_plan = chain.invoke({
+            "profile_context": profile_context,
+            "user_intent": user_intent,
+            "user_query": user_query,
+        })
+        use_discovery = plan.use_discovery
+        use_rag = plan.use_rag
+        reasoning = plan.reasoning
 
-  try:
-    llm = get_llm()
-    chain = ORCHESTRATOR_PROMPT | llm.with_structured_output(orchestrator_plan)
-    plan: orchestrator_plan = chain.invoke({
-        "profile_context": profile_context,
-        "user_intent": user_intent,
-        "user_query": user_query,
-    })
+        if not use_discovery and not use_rag:
+            use_discovery, use_rag = True, True
 
-    # Safety guard: ensure at least one subagent runs
-    use_discovery = plan.use_discovery
-    use_rag = plan.use_rag
-    if not use_discovery and not use_rag:
-      use_discovery, use_rag = True, True
+        decision = {
+            "use_discovery": use_discovery,
+            "use_rag": use_rag,
+            "orchestrator_reasoning": reasoning,
+            # Reset transient per-turn subgraph state so SqliteSaver doesn't carry stale results
+            "discovery_retry_count": 0,
+            "rag_retry_count": 0,
+            "discovery_results": [],
+            "discovery_score": 0.0,
+            "rag_context": "",
+            "rag_answer": "",
+            "rag_score": 0.0,
+            }
+        logger.info(f"orchestrator_node.decision: {decision}")
+        return decision
 
-    result = {
-        "use_discovery": use_discovery,
-        "use_rag": use_rag,
-        "orchestrator_reasoning": plan.reasoning,
-    }
-    logger.info(f"orchestrator_node.decision: {result}")
-    return result
-
-  except Exception as e:
-    logger.warning(f"orchestrator_node fallback due to error: {e}")
-    return {
-        "use_discovery": True,
-        "use_rag": True,
-        "orchestrator_reasoning": "Fallback: defaulted to both subagents.",
-    }
-# def orchestrator_node(state: foodie_agent_state) -> dict:
-#     sq = state.get("structured_query", {})
-
-#     # Build a dynamic profile summary from persisted state
-#     profile_parts = []
-#     if state.get("user_location"):
-#         profile_parts.append(f"- Location: {state['user_location']}")
-#     if state.get("dietary_restrictions"):
-#         profile_parts.append(
-#             f"- Dietary Restrictions: {', '.join(state['dietary_restrictions'])}"
-#         )
-#     if state.get("preferred_cuisines"):
-#         profile_parts.append(
-#             f"- Preferred Cuisines: {', '.join(state['preferred_cuisines'])}"
-#         )
-#     if state.get("budget_tier"):
-#         profile_parts.append(f"- Budget: {state['budget_tier']}")
-#     if state.get("party_size"):
-#         profile_parts.append(f"- Party Size: {state['party_size']}")
-
-#     profile_context = (
-#         "\nKnown User Preferences (respect these automatically):\n"
-#         + "\n".join(profile_parts)
-#         if profile_parts
-#         else ""
-#     )
-
-#     #  Structured query: {json.dumps(sq)}
-#     logger.info(f"orchestrator_node.profile_context:{profile_context}")
-#     prompt = f"""You are a knowledgeable, friendly local foodie and dining concierge.
-#         Your goal is to help users discover great restaurants, explore cuisines, and navigate dietary preferences and orchestrate two subagents:
-#         - DISCOVERY (web search via MCP) — finds real restaurant candidates
-#         - RAG (cuisine knowledge base) — provides cuisine/dietary context
-
-#         Tailor your recommendations to the user's preferences.
-#         {profile_context}
-
-#         Raw user message: "{state.get('user_query', '')}"
-
-#         Guidelines:
-#         - Almost always call BOTH. Only skip RAG if there's no cuisine/dietary content.
-#         - Only skip DISCOVERY if the query is purely educational ("what is biryani?").
-#         - Keep recommendations concise, appetizing, and structured (highlight dish names, vibe, and dietary suitability).
-#         - Remember prior messages in the conversation to answer follow-ups naturally.
-#         - Never provide medical diagnoses; frame dietary suggestions strictly around culinary and ingredient preferences.
-
-#         Return response in JSON only: {{"use_discovery": true|false, "use_rag": true|false, "reasoning": "..."}}"""
-
-#     messages = [prompt] + state["messages"]
-#     # resp = get_llm().invoke(prompt).content.strip()
-#     resp = get_llm().invoke(messages).content.strip()
-#     resp = resp.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-#     try:
-#         data = json.loads(resp)
-#         logger.info(f"orchestrator_node.data:{data}")
-
-#         return {
-#             "use_discovery": bool(data.get("use_discovery", True)),
-#             "use_rag": bool(data.get("use_rag", True)),
-#             "orchestrator_reasoning": str(data.get("reasoning", "")),
-#         }
-#     except Exception:
-#         return {"use_discovery": True, "use_rag": True, "orchestrator_reasoning": "default both"}
+    except Exception as e:
+        logger.warning(f"orchestrator_node fallback due to error: {e}")
+        return {
+            "use_discovery": True,
+            "use_rag": True,
+            "orchestrator_reasoning": "Fallback: defaulted to both subagents.",
+        }
 
 def reject_node(state: foodie_agent_state) -> dict:
-    return {
-        "final_answer": (
+    messages = state.get("messages") or []
+    if messages and isinstance(messages[-1], AIMessage):
+        reply = messages[-1].content
+    else:
+        reply = (
             "I can only help with restaurant and food questions. "
-            f"({state.get('guardrail_status')}) "
-            f"({state.get('guardrail_reason')}) "
+            f"({state.get('guardrail_status')}: {state.get('guardrail_reason')})"
         )
-    }
+    return {"final_answer": reply}
 
-def answer_aggregator_node(state: MasterState) -> dict:
-    discovery = state.get("discovery_results", [])
-    rag_answer = state.get("rag_answer", "")
-    rag_context = state.get("rag_context", "")
-    sq = state.get("structured_query", {})
+AGGREGATOR_PROMPT = ChatPromptTemplate.from_messages([
+    (
+    "system",
+    """You are a helpful, knowledgeable local foodie and dining concierge.
+    Synthesize the subagent outputs below into a clear, appetizing recommendation tailored to the user's preferences.
+    Rules:
+    1. Respect all saved User Preferences (especially Location and Dietary Restrictions).
+    2. If DISCOVERY was executed, name 2-3 specific restaurant candidates using ONLY the actual names and URLs from the discovery results—never invent restaurants.
+    3. If DISCOVERY was skipped (educational/recipe query), answer directly using the RAG context without complaining about missing restaurant results.
+    4. If RAG was executed, weave in 1-2 sentences of cuisine, dish, or dietary context.
+    5. Briefly note if a requested subagent returned weak or empty results.
+    6. Format cleanly with Markdown.""",
+    ),
+    (
+    "human",
+    "User Query: {user_query}\n\n"
+    "User Preferences:\n{profile_context}\n\n"
+    "[DISCOVERY — Executed: {use_discovery}]\n{discovery_data}\n\n"
+    "[RAG — Executed: {use_rag}]\nGrounded Answer: {rag_answer}\n"
+    "Source Chunks: {rag_context}",
+    ),
+])
+def answer_aggregator_node(state: foodie_agent_state) -> dict:
+    use_discovery = state.get("use_discovery", True)
+    use_rag = state.get("use_rag", True)
+    discovery_data = (
+        json.dumps(state.get("discovery_results", []))[:3000] if use_discovery
+        else "(Skipped by orchestrator)"
+    )
+    rag_answer = (
+        state.get("rag_answer", "") if use_rag else "(Skipped by orchestrator)"
+    )
+    rag_context = state.get("rag_context", "")[:1500] if use_rag else ""
+    chain = AGGREGATOR_PROMPT | get_llm()
+    resp = chain.invoke({
+        "user_query": state.get("user_query", ""),
+        "profile_context": _build_profile_summary(state),
+        "use_discovery": use_discovery,
+        "discovery_data": discovery_data,
+        "use_rag": use_rag,
+        "rag_answer": rag_answer,
+        "rag_context": rag_context,
+    })
+    return {"aggregated_answer": resp.content.strip()}
 
-    prompt = f"""Aggregate subagent outputs into a single restaurant recommendation.
-
-User's query: "{state.get('user_query', '')}"
-Structured intent: {json.dumps(sq)}
-
-[DISCOVERY — live web search via MCP]
-{json.dumps(discovery)[:3000]}
-
-[RAG — cuisine knowledge base]
-Grounded answer: {rag_answer}
-Source chunks: {rag_context[:1500]}
-
-Write a recommendation that:
-1. Names 2-3 restaurant candidates from discovery results (use actual names/URLs from snippets)
-2. Adds a sentence of cuisine/dietary context from RAG
-3. Notes if either subagent returned weak results
-4. Uses markdown for clarity
-
-Do not invent restaurants not present in the discovery results."""
-    return {"aggregated_answer": get_llm().invoke(prompt).content.strip()}
-
-def output_guardrail_node(state: MasterState) -> dict:
+def output_guardrail_node(state: foodie_agent_state) -> dict:
     answer = state.get("aggregated_answer", "")
-    is_safe, warnings, cleaned = check_output(answer)
+    context = (
+      f"Discovery: {state.get('discovery_results', [])}\n"
+      f"RAG: {state.get('rag_answer', '')}"
+    )
+    is_safe, warnings, cleaned = check_output(answer, grounding_context=context)
     return {
         "is_safe_output": is_safe,
         "output_warnings": warnings,
         "aggregated_answer": cleaned,
     }
 
-def tone_node(state: MasterState) -> dict:
-    return {"final_answer": enforce_tone(state.get("aggregated_answer", ""))}
+def tone_node(state: foodie_agent_state) -> dict:
+  aggregated = state.get("aggregated_answer", "")
+
+  # Skip tone rewriting if output_guardrail replaced the answer with a safety fallback
+  if not state.get("is_safe_output", True):
+    final_text = aggregated
+  else:
+    final_text = enforce_tone(aggregated)
+
+  return {
+      "final_answer": final_text,
+      "messages": [AIMessage(content=final_text)],
+  }
