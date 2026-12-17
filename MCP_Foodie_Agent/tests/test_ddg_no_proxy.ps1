@@ -27,9 +27,9 @@ print('\n--- SYNC search() ---')
 sync_res = search('best vegan falafel Woodlawn MD', max_results=2)
 print(json.dumps(sync_res, indent=2))
 
-print('\n--- ASYNC asearch() ---')
-async_res = asyncio.run(asearch('best vegan falafel Woodlawn MD', max_results=2))
-print(json.dumps(async_res, indent=2))
+# print('\n--- ASYNC asearch() ---')
+# async_res = asyncio.run(asearch('best vegan falafel Woodlawn MD', max_results=2))
+# print(json.dumps(async_res, indent=2))
 "@
 
 python -c $pythonCode

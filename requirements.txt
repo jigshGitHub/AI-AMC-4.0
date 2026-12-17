@@ -58,3 +58,6 @@ watchdog
 streamlit-js-eval
 reverse_geocoder
 bs4
+duckduckgo-mcp-server
+duckduckgo-mcp-server[browser]
+

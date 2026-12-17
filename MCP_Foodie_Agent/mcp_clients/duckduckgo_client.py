@@ -25,6 +25,144 @@ logger = get_logger(__name__)
 
 from urllib.parse import urlunparse
 
+def _has_proxy() -> bool:
+    """Returns True when PROXY_URL environment variable is set to a non-empty value."""
+    return bool(os.getenv("PROXY_URL", "").strip())
+
+OVERPASS_URL = urlunparse(
+    ("https", "overpass-api.de", "/api/interpreter", "", "", "")
+)
+NOMINATIM_URL = urlunparse(
+    ("https", "nominatim.openstreetmap.org", "/search", "", "", "")
+)
+WIKI_API_URL = urlunparse(
+    ("https", "en.wikipedia.org", "/w/api.php", "", "", "")
+)
+
+def _extract_location_and_keywords(query: str) -> tuple[str, list[str], bool]:
+    """Extracts city/state location and food keywords from a search query."""
+    # Match patterns like "Woodlawn MD", "Woodlawn, Maryland", "in Mumbai", or 5-digit zip
+    loc_match = re.search(
+        r"(?:\bin\s+)?([A-Z][a-zA-Z\s]+(?:,\s*[A-Z][a-zA-Z\s]+|\s+[A-Z]{2}))\b|\b(\d{5})\b",
+        query,
+    )
+    location = ""
+    clean_query = query
+    if loc_match:
+        location = (loc_match.group(1) or loc_match.group(2) or "").strip()
+        clean_query = query.replace(loc_match.group(0), " ")
+
+    is_vegan = "vegan" in query.lower()
+    stop_words = {
+        "best",
+        "top",
+        "good",
+        "restaurants",
+        "restaurant",
+        "food",
+        "places",
+        "reviews",
+        "recommended",
+        "find",
+        "the",
+        "in",
+        "near",
+        "me",
+        "vegan",
+        "vegetarian",
+        "gluten-free",
+        "halal",
+        "2025",
+        "2026",
+    }
+    keywords = [
+        w.lower()
+        for w in re.findall(r"[a-zA-Z]+", clean_query)
+        if w.lower() not in stop_words and len(w) > 2
+    ]
+    return location, keywords, is_vegan
+
+
+def _build_overpass_query(
+    lat: float, lon: float, keywords: list[str], is_vegan: bool, radius_m: int = 8000
+) -> str:
+    """Builds an Overpass QL query to find matching restaurants within radius_m."""
+    filters = ['["amenity"~"restaurant|cafe|fast_food"]']
+    if is_vegan:
+        filters.append('["diet:vegan"~"yes|only"]')
+    if keywords:
+        kw_regex = "|".join(re.escape(k) for k in keywords)
+        # Match either cuisine tag or restaurant name
+        filters.append(f'["cuisine"~"{kw_regex}",i]')
+
+    filter_str = "".join(filters)
+    # Fallback broad query if strict cuisine filter is used, unioned with name match
+    broad_union = ""
+    if keywords:
+        kw_regex = "|".join(re.escape(k) for k in keywords)
+        vegan_tag = '["diet:vegan"~"yes|only"]' if is_vegan else ""
+        broad_union = (
+            f'nwr["amenity"~"restaurant|cafe|fast_food"]{vegan_tag}["name"~"{kw_regex}",i](around:{radius_m},{lat},{lon});'
+        )
+
+    return f"""[out:json][timeout:15];
+    (
+    nwr{filter_str}(around:{radius_m},{lat},{lon});
+    {broad_union}
+    );
+    out center 15;"""
+
+
+def _format_overpass_elements(
+    elements: list[dict], location_label: str, max_results: int
+) -> list[dict]:
+    """Converts OpenStreetMap Overpass JSON nodes/ways into normalized search result dicts."""
+    results: list[dict] = []
+    seen_names = set()
+
+    for el in elements:
+        tags = el.get("tags", {})
+        name = tags.get("name", "").strip()
+        if not name or name.lower() in seen_names:
+            continue
+        seen_names.add(name.lower())
+
+        cuisine = tags.get("cuisine", "").replace(";", ", ")
+        street = " ".join(
+            filter(None, [tags.get("addr:housenumber"), tags.get("addr:street")])
+        )
+        city = tags.get("addr:city") or location_label
+        hours = tags.get("opening_hours", "")
+        phone = tags.get("phone") or tags.get("contact:phone", "")
+        vegan = tags.get("diet:vegan", "")
+        website = (
+            tags.get("website")
+            or tags.get("contact:website")
+            or f"https://openstreetmap.org{el.get('type', 'node')}/{el.get('id')}"
+        )
+
+        details = []
+        if cuisine:
+            details.append(f"Cuisine: {cuisine}")
+        if street or city:
+            details.append(f"Address: {', '.join(filter(None, [street, city]))}")
+        if vegan:
+            details.append(f"Vegan options: {vegan}")
+        if hours:
+            details.append(f"Hours: {hours}")
+        if phone:
+            details.append(f"Phone: {phone}")
+
+        results.append({
+            "title": f"{name} ({city})" if city else name,
+            "url": website,
+            "snippet": " | ".join(details) or f"Restaurant in {city}",
+        })
+        if len(results) >= max_results:
+            break
+
+    return results
+
 DDG_HTML_URL = urlunparse(("https", "html." + "duckduckgo.com", "/html/", "", "", ""))
 DDG_LITE_URL = urlunparse(("https", "lite." + "duckduckgo.com", "/lite/", "", "", ""))
 
@@ -41,10 +179,6 @@ DDG_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
     "Content-Type": "application/x-www-form-urlencoded",
 }
-
-def _has_proxy() -> bool:
-    """Returns True when PROXY_URL environment variable is set to a non-empty value."""
-    return bool(os.getenv("PROXY_URL", "").strip())
 
 def _clean_ddg_redirect_url(raw_href: str) -> str:
     """Extracts the direct destination URL from DuckDuckGo's /l/?uddg= redirect link."""
@@ -106,31 +240,84 @@ def _search_via_proxy_httpx(query: str, max_results: int = 5) -> list[dict]:
             timeout=45.0  # Adjust this value based on how complex your agent tasks are
         )
 
-    for endpoint in (DDG_HTML_URL, DDG_LITE_URL):
-        resp = custom_sync_client.post(
-            endpoint,
-            data={"q": query},
-            headers={**DDG_HEADERS, "Referer": endpoint},
-            timeout=15.0,
-        )
-        logger.info(
-            f"[ProxySearch] {endpoint} -> status={resp.status_code},"
-            f" bytes={len(resp.text)}"
-        )
-        resp.raise_for_status()
+    # # With DUCKDUCKGO, Implementation
+    # for endpoint in (DDG_HTML_URL, DDG_LITE_URL):
+    #     resp = custom_sync_client.post(
+    #         endpoint,
+    #         data={"q": query},
+    #         headers={**DDG_HEADERS, "Referer": endpoint},
+    #         timeout=15.0,
+    #     )
+    #     logger.info(
+    #         f"[ProxySearch] {endpoint} -> status={resp.status_code},"
+    #         f" bytes={len(resp.text)}"
+    #     )
+    #     resp.raise_for_status()
 
-        if "anomaly.js" in resp.text or resp.status_code == 202:
-            logger.warning(
-                f"[ProxySearch] Bot challenge detected on {endpoint}, trying next"
-                " endpoint..."
+    #     if "anomaly.js" in resp.text or resp.status_code == 202:
+    #         logger.warning(
+    #             f"[ProxySearch] Bot challenge detected on {endpoint}, trying next"
+    #             " endpoint..."
+    #         )
+    #         continue
+
+    # parsed = _parse_ddg_html(resp.text, max_results=max_results)
+    # if parsed:
+    #     return parsed
+
+    # return []
+    headers = {"User-Agent": "FoodieAgent_v2/1.0 (contact@foodieagent.local)"}
+    location, keywords, is_vegan = _extract_location_and_keywords(query)
+
+    if location:
+        # 1. Geocode location name to coordinates via Nominatim (POST with content=b"" avoids WinHTTP memoryview NoneType bug)
+        geo_resp = custom_sync_client.request(
+            "GET",
+            NOMINATIM_URL,
+            params={"q": location, "format": "json", "limit": 1},
+            headers=headers,
+            content=b"",
+            timeout=10.0,
+        )
+        geo_resp.raise_for_status()
+        geo_data = geo_resp.json()
+
+        if geo_data:
+            lat, lon = float(geo_data[0]["lat"]), float(geo_data[0]["lon"])
+            ql = _build_overpass_query(lat, lon, keywords, is_vegan)
+            op_resp = custom_sync_client.post(
+                OVERPASS_URL,
+                data={"data": ql},
+                headers=headers,
+                timeout=20.0,
             )
-            continue
+            op_resp.raise_for_status()
+            elements = op_resp.json().get("elements", [])
+            results = _format_overpass_elements(elements, location, max_results)
+            if results:
+                return results
 
-    parsed = _parse_ddg_html(resp.text, max_results=max_results)
-    if parsed:
-        return parsed
-
-    return []
+    # Fallback: Wikipedia OpenSearch API for general dish/cuisine queries
+    wiki_resp = custom_sync_client.request(
+        "GET",
+        WIKI_API_URL,
+        params={
+            "action": "opensearch",
+            "search": " ".join(keywords) or query,
+            "limit": max_results,
+            "format": "json",
+        },
+        headers=headers,
+        content=b"",
+        timeout=10.0,
+    )
+    wiki_resp.raise_for_status()
+    data = wiki_resp.json()
+    titles, descriptions, urls = data[1], data[2], data[3]
+    return [
+        {"title": t, "url": u, "snippet": d}
+        for t, d, u in zip(titles, descriptions, urls)
+    ]
 
 async def _asearch_via_proxy_httpx(query: str, max_results: int = 5) -> list[dict]:
     """Asynchronous DuckDuckGo POST search using the authenticated WinHTTP async proxy client."""
@@ -140,34 +327,98 @@ async def _asearch_via_proxy_httpx(query: str, max_results: int = 5) -> list[dic
             timeout=45.0  # Adjust this value based on how complex your agent tasks are
     )
 
-    for endpoint in (DDG_HTML_URL, DDG_LITE_URL):
-        resp = await custom_async_client.post(
-            endpoint,
-            data={"q": query},
-            headers={**DDG_HEADERS, "Referer": endpoint},
-            timeout=15.0,
-        )
-        logger.info(
-            f"[AsyncProxySearch] {endpoint} -> status={resp.status_code},"
-            f" bytes={len(resp.text)}"
-        )
-        resp.raise_for_status()
+    # # With DUCKDUCKGO, Implementation
+    # for endpoint in (DDG_HTML_URL, DDG_LITE_URL):
+    #     resp = await custom_async_client.post(
+    #         endpoint,
+    #         data={"q": query},
+    #         headers={**DDG_HEADERS, "Referer": endpoint},
+    #         timeout=15.0,
+    #     )
+    #     logger.info(
+    #         f"[AsyncProxySearch] {endpoint} -> status={resp.status_code},"
+    #         f" bytes={len(resp.text)}"
+    #     )
+    #     resp.raise_for_status()
 
-        if "anomaly.js" in resp.text or resp.status_code == 202:
-            logger.warning(
-                f"[AsyncProxySearch] Bot challenge detected on {endpoint}, trying"
-                " next endpoint..."
+    #     if "anomaly.js" in resp.text or resp.status_code == 202:
+    #         logger.warning(
+    #             f"[AsyncProxySearch] Bot challenge detected on {endpoint}, trying"
+    #             " next endpoint..."
+    #         )
+    #         continue
+
+    # parsed = _parse_ddg_html(resp.text, max_results=max_results)
+    # if parsed:
+    #     return parsed
+
+    # return []
+    headers = {"User-Agent": "FoodieAgent_v2/1.0 (contact@foodieagent.local)"}
+    location, keywords, is_vegan = _extract_location_and_keywords(query)
+
+    if location:
+        geo_resp = await custom_async_client.request(
+            "GET",
+            NOMINATIM_URL,
+            params={"q": location, "format": "json", "limit": 1},
+            headers=headers,
+            content=b"",
+            timeout=10.0,
+        )
+        geo_resp.raise_for_status()
+        geo_data = geo_resp.json()
+
+        if geo_data:
+            lat, lon = float(geo_data[0]["lat"]), float(geo_data[0]["lon"])
+            ql = _build_overpass_query(lat, lon, keywords, is_vegan)
+            op_resp = await custom_async_client.post(
+                OVERPASS_URL,
+                data={"data": ql},
+                headers=headers,
+                timeout=20.0,
             )
-            continue
+            op_resp.raise_for_status()
+            elements = op_resp.json().get("elements", [])
+            results = _format_overpass_elements(elements, location, max_results)
+            if results:
+                return results
 
-    parsed = _parse_ddg_html(resp.text, max_results=max_results)
-    if parsed:
-        return parsed
-
-    return []
+    wiki_resp = await custom_async_client.request(
+        "GET",
+        WIKI_API_URL,
+        params={
+            "action": "opensearch",
+            "search": " ".join(keywords) or query,
+            "limit": max_results,
+            "format": "json",
+        },
+        headers=headers,
+        content=b"",
+        timeout=10.0,
+    )
+    wiki_resp.raise_for_status()
+    data = wiki_resp.json()
+    titles, descriptions, urls = data[1], data[2], data[3]
+    return [
+        {"title": t, "url": u, "snippet": d}
+        for t, d, u in zip(titles, descriptions, urls)
+    ]
 # ---------------------------------------------------------------------------
 # MCP path
 # ---------------------------------------------------------------------------
+
+def _is_valid_mcp_results(results: list[dict]) -> bool:
+    """Returns True only when MCP results contain real search hits rather than soft bot-block notices."""
+    if not results:
+        return False
+    for r in results:
+        if "error" in r:
+            return False
+        snippet = r.get("snippet", "").lower()
+        if "bot detection" in snippet or "no results were found" in snippet:
+            return False
+    # Ensure at least one item has an actual URL or title
+    return any(r.get("url") or r.get("title") for r in results)
 
 @asynccontextmanager
 async def _mcp_session():
@@ -275,10 +526,17 @@ def _search_via_sdk(query: str, max_results: int) -> list[dict]:
 
     with DDGS() as ddgs:
         results = list(ddgs.text(query, max_results=max_results))
-    return [
-        {"title": r.get("title"), "url": r.get("href"), "snippet": r.get("body")}
-        for r in results
-    ]
+    normalized = []
+    for r in results:
+        href = r.get("href", "") or ""
+        if href.startswith("/"):
+            href = f"https://duckduckgo.com{href}"
+        normalized.append({
+            "title": r.get("title", ""),
+            "url": href,
+            "snippet": r.get("body", ""),
+        })
+    return normalized
 
 
 
@@ -305,8 +563,10 @@ def search(query: str, max_results: int = 5) -> list[dict]:
     try:
         results = _run_in_fresh_thread(_search_via_mcp(query, max_results))
         if results and not all("error" in r for r in results):
-            logger.info("[MCP] Search succeeded via MCP server")
-            return results
+            if _is_valid_mcp_results(results):
+                logger.info("[MCP] Search succeeded via MCP server")
+                return results
+            raise RuntimeError("MCP returned bot-block or empty results")
         raise RuntimeError("MCP returned only errors")
     except Exception as mcp_err:
         logger.warning(f"[MCP] Falling back to Python SDK ({mcp_err})")
@@ -339,8 +599,10 @@ async def asearch(query: str, max_results: int = 5) -> list[dict]:
     try:
         results = await _search_via_mcp(query, max_results)
         if results and not all("error" in r for r in results):
-            logger.info("[AsyncMCP] Search succeeded via MCP server")
-            return results
+            if _is_valid_mcp_results(results):
+                logger.info("[AsyncMCP] Search succeeded via MCP server")
+                return results
+            raise RuntimeError("MCP returned bot-block or empty results")
         raise RuntimeError("MCP returned only errors")
     except Exception as mcp_err:
         logger.warning(f"[AsyncMCP] Falling back to Python SDK ({mcp_err})")
