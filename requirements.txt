@@ -57,4 +57,4 @@ langgraph-checkpoint-sqlite
 watchdog
 streamlit-js-eval
 reverse_geocoder
-
+bs4
