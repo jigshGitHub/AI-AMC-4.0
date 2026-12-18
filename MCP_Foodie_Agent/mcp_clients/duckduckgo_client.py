@@ -550,15 +550,15 @@ def search(query: str, max_results: int = 5) -> list[dict]:
     Uses authenticated proxy httpx client when PROXY_URL is set; otherwise uses
     MCP server with Python SDK fallback.
     """
-    if _has_proxy():
-        try:
-            logger.info(f"[ProxySearch] PROXY_URL detected; querying: {query}")
-            results = _search_via_proxy_httpx(query, max_results=max_results)
-            logger.info(f"[ProxySearch] Returned {len(results)} results.")
-            return results
-        except Exception as proxy_err:
-            logger.error(f"[ProxySearch] Sync proxy search failed: {proxy_err}")
-            return [{"error": f"Proxy search failed: {proxy_err}"}]
+    # if _has_proxy():
+    #     try:
+    #         logger.info(f"[ProxySearch] PROXY_URL detected; querying: {query}")
+    #         results = _search_via_proxy_httpx(query, max_results=max_results)
+    #         logger.info(f"[ProxySearch] Returned {len(results)} results.")
+    #         return results
+    #     except Exception as proxy_err:
+    #         logger.error(f"[ProxySearch] Sync proxy search failed: {proxy_err}")
+    #         return [{"error": f"Proxy search failed: {proxy_err}"}]
 
     try:
         results = _run_in_fresh_thread(_search_via_mcp(query, max_results))
@@ -571,6 +571,8 @@ def search(query: str, max_results: int = 5) -> list[dict]:
     except Exception as mcp_err:
         logger.warning(f"[MCP] Falling back to Python SDK ({mcp_err})")
         try:
+            if _has_proxy():
+                return _search_via_proxy_httpx(query, max_results)
             return _search_via_sdk(query, max_results)
         except Exception as sdk_err:
             logger.error(f"[Search] All search methods failed: {sdk_err}")
@@ -583,17 +585,17 @@ async def asearch(query: str, max_results: int = 5) -> list[dict]:
     Uses authenticated async proxy httpx client when PROXY_URL is set; otherwise
     awaits MCP server with thread-offloaded SDK fallback.
     """
-    if _has_proxy():
-        try:
-            logger.info(f"[AsyncProxySearch] PROXY_URL detected; querying: {query}")
-            results = await _asearch_via_proxy_httpx(query, max_results=max_results)
-            logger.info(f"[AsyncProxySearch] Returned {len(results)} results.")
-            return results
-        except Exception as proxy_err:
-            logger.error(
-                f"[AsyncProxySearch] Async proxy search failed: {proxy_err}"
-            )
-            return [{"error": f"Async proxy search failed: {proxy_err}"}]
+    # if _has_proxy():
+    #     try:
+    #         logger.info(f"[AsyncProxySearch] PROXY_URL detected; querying: {query}")
+    #         results = await _asearch_via_proxy_httpx(query, max_results=max_results)
+    #         logger.info(f"[AsyncProxySearch] Returned {len(results)} results.")
+    #         return results
+    #     except Exception as proxy_err:
+    #         logger.error(
+    #             f"[AsyncProxySearch] Async proxy search failed: {proxy_err}"
+    #         )
+    #         return [{"error": f"Async proxy search failed: {proxy_err}"}]
 
     # Non-proxy environment: await MCP directly -> offload sync SDK to thread
     try:
@@ -607,6 +609,8 @@ async def asearch(query: str, max_results: int = 5) -> list[dict]:
     except Exception as mcp_err:
         logger.warning(f"[AsyncMCP] Falling back to Python SDK ({mcp_err})")
         try:
+            if _has_proxy():
+                return await _asearch_via_proxy_httpx(query, max_results)
             return await asyncio.to_thread(_search_via_sdk, query, max_results)
         except Exception as sdk_err:
             logger.error(f"[AsyncSearch] All search methods failed: {sdk_err}")

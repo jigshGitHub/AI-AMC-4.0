@@ -45,3 +45,25 @@ class rag_relevance_score(BaseModel):
         description="Relevance score from 0.0 to 1.0.",
     )
 
+class output_guardrail_result(BaseModel):
+    warnings: list[str] = Field(
+        default_factory=list,
+        description=(
+            "List of any safety, PII, allergy-claim, or off-topic issues"
+            " detected. Empty list if none."
+        ),
+    )
+    is_safe: bool = Field(
+        description=(
+            "True if the response is safe, on-topic, and free of private PII or"
+            " dangerous medical/allergy guarantees. False otherwise."
+        )
+    )
+    cleaned_answer: str = Field(
+        description=(
+            "If is_safe is True, return the original answer (or lightly scrubbed"
+            " if minor PII was removed). If is_safe is False, return a polite,"
+            " safe fallback message."
+        )
+    )
+

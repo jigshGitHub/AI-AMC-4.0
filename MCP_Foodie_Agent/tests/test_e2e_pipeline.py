@@ -1,5 +1,5 @@
 """End-to-end smoke test for FoodieAgent v2."""
-# python -m MCP_Foodie_Agent.test_e2e_pipeline
+# python -m MCP_Foodie_Agent.tests.test_e2e_pipeline
 from pathlib import Path
 import sqlite3
 import sys
