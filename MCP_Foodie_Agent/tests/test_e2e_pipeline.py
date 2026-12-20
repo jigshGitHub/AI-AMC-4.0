@@ -1,4 +1,5 @@
 """End-to-end smoke test for FoodieAgent v2."""
+# $env:PYTHONPATH = "C:\github\AI-AMC-4.0\MCP_Foodie_Agent"
 # python -m MCP_Foodie_Agent.tests.test_e2e_pipeline
 from pathlib import Path
 import sqlite3

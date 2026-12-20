@@ -1,6 +1,7 @@
 """Streamlit UI for FoodieAgent v2 with Live Behind-the-Scenes Telemetry.
 
 Run from the project root:
+    $env:PYTHONPATH = "C:\\github\\AI-AMC-4.0\\MCP_Foodie_Agent"
     python -m py_compile MCP_Foodie_Agent/app.py
     streamlit run MCP_Foodie_Agent/app.py
 """

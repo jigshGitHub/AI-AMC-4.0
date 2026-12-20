@@ -10,7 +10,7 @@ from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 from rag.chroma_store import retrieve
 from state import foodie_agent_state
-from MCP_Foodie_Agent.guardrails.models.orchestrator_plan import rag_relevance_score
+from MCP_Foodie_Agent.guardrails.models.orchestrator_plan import rag_relevance_score,rag_output
 
 logger = get_logger(__name__)
 
@@ -109,7 +109,7 @@ def retry_prep_node(state: foodie_agent_state) -> dict:
   }
 
 def build_rag_subgraph():
-  sg = StateGraph(foodie_agent_state)
+  sg = StateGraph(foodie_agent_state, output_schema=rag_output)
   sg.add_node("retrieval", retrieval_node)
   sg.add_node("search_evaluation", search_evaluation_node)
   sg.add_node("answer_evaluation", answer_evaluation_node)

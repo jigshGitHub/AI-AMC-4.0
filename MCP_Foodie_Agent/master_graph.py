@@ -17,24 +17,22 @@ from subgraphs.discovery_subgraph import build_discovery_subgraph
 from subgraphs.rag_subgraph import build_rag_subgraph
 
 log = get_logger(__name__)
+
 def _route_after_input_guard(state: foodie_agent_state,) -> str:
-    # return "reformulator" if state.get("is_safe_input") else "reject"
     if state.get("guardrail_status") == "allowed":
         log.info(f"{state.get('guardrail_reason')}")
         return "route_preferences"
-        # return "reformulator"
     return "route_reject"
-def _route_after_orchestrator(state: foodie_agent_state,) -> Literal["discovery_subgraph", "rag_subgraph", "aggregator"]:
-  if state.get("use_discovery", True):
-    return "discovery_subgraph"
-  if state.get("use_rag", True):
-    return "rag_subgraph"
-  return "aggregator"
 
-def _route_after_discovery(state: foodie_agent_state,) -> Literal["rag_subgraph", "aggregator"]:
+def _route_after_orchestrator(state: foodie_agent_state,) -> list[str]:
+  """Fans out to discovery_subgraph and rag_subgraph in parallel when both are enabled."""
+  targets: list[str] = []
+  if state.get("use_discovery", True):
+    targets.append("discovery_subgraph")
   if state.get("use_rag", True):
-    return "rag_subgraph"
-  return "aggregator"
+    targets.append("rag_subgraph")
+
+  return targets or ["aggregator"]
 
 def build_master_graph(checkpointer=None):
     g = StateGraph(foodie_agent_state)
@@ -62,8 +60,8 @@ def build_master_graph(checkpointer=None):
 
     )
     g.add_edge("reject", END)
+    # Preferences -> Orchestrator -> Parallel Fan-Out
     g.add_edge("preferences", "orchestrator")
-
     g.add_conditional_edges(
         "orchestrator",
         _route_after_orchestrator,
@@ -73,16 +71,11 @@ def build_master_graph(checkpointer=None):
             "aggregator": "aggregator",
         },
     )
-    g.add_conditional_edges(
-        "discovery_subgraph",
-        _route_after_discovery,
-        {
-            "rag_subgraph": "rag_subgraph",
-            "aggregator": "aggregator",
-        },
-    )
-
+    # Fan-In: Both subgraphs converge into aggregator (LangGraph waits for all active branches)
+    g.add_edge("discovery_subgraph", "aggregator")
     g.add_edge("rag_subgraph", "aggregator")
+
+    # Final synthesis, output check & tone polish
     g.add_edge("aggregator", "output_guardrail")
     g.add_edge("output_guardrail", "tone")
     g.add_edge("tone", END)

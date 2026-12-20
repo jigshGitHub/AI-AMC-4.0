@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, TypedDict
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import AzureChatOpenAI  # Or ChatOpenAI
@@ -67,3 +67,13 @@ class output_guardrail_result(BaseModel):
         )
     )
 
+class discovery_output(TypedDict):
+  discovery_results: list
+  discovery_score: float
+  discovery_retry_count: int
+
+class rag_output(TypedDict):
+  rag_context: str
+  rag_score: float
+  rag_answer: str
+  rag_retry_count: int
