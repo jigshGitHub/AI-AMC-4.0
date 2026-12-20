@@ -59,8 +59,8 @@ class foodie_agent_state(GuardrailState):
 
     # User Preferences & Slot-Filling (persisted via checkpointer)
     user_location: str | None
-    preferred_cuisines: Annotated[list[str] | None, merge_unique_strings]
-    craved_dishes: Annotated[list[str] | None, merge_unique_strings]  # <-- New field for specific dishes
+    preferred_cuisines: list[str] | None
+    craved_dishes: list[str] | None
     dietary_restrictions: Annotated[list[str] | None, merge_unique_strings]
     budget_tier: Literal["$", "$$", "$$$", "$$$$"] | None
     party_size: int | None

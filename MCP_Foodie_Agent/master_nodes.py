@@ -219,10 +219,14 @@ def extract_preferences_node(state: foodie_agent_state) -> dict:
     # Only update scalar fields if newly provided so existing state values aren't overwritten with None
     preferences: dict[str, Any] = {
         "user_intent": extracted.user_intent,
-        "craved_dishes": extracted.craved_dishes,
-        "preferred_cuisines": extracted.preferred_cuisines,
+        # "craved_dishes": extracted.craved_dishes,
+        # "preferred_cuisines": extracted.preferred_cuisines,
         "dietary_restrictions": extracted.dietary_restrictions,
     }
+    if extracted.craved_dishes or extracted.preferred_cuisines:
+        preferences["craved_dishes"] = extracted.craved_dishes
+        preferences["preferred_cuisines"] = extracted.preferred_cuisines
+
     active_location = extracted.user_location or state.get("user_location")
     if active_location :
         preferences["user_location"] = active_location

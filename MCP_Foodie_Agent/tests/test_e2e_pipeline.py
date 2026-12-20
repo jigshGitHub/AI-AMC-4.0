@@ -42,6 +42,14 @@ def run_e2e_tests():
     assert "Indian" in res_t1["preferred_cuisines"]
     assert "vegan" in [d.lower() for d in res_t1["dietary_restrictions"]]
     assert res_t1["user_location"] == "Woodlawn, Maryland"
+    print(
+        f"Turn 1 RAG -> score={res_t1['rag_score']},"
+        f" retries={res_t1['rag_retry_count']}"
+    )
+    assert res_t1["rag_score"] >= 0.8, f"Expected >= 0.8, got {res_t1['rag_score']}"
+    assert (
+        res_t1["rag_retry_count"] == 0
+    ), f"Expected 0 retries, got {res_t1['rag_retry_count']}"
     print("✓ Turn 1 passed (Dish->Cuisine mapped, Location & Vegan saved)")
 
     # Turn 2: Add a second restriction & change city -> verify accumulation & override
@@ -67,6 +75,15 @@ def run_e2e_tests():
         "gluten-free",
     }
     assert "Italian" in res_t2["preferred_cuisines"]
+    print(
+        f"Turn 2 RAG -> score={res_t2['rag_score']},"
+        f" retries={res_t2['rag_retry_count']}"
+    )
+    assert res_t2["rag_score"] >= 0.8, f"Expected >= 0.8, got {res_t2['rag_score']}"
+    assert (
+        res_t2["rag_retry_count"] == 0
+    ), f"Expected 0 retries, got {res_t2['rag_retry_count']}"
+
     print("✓ Turn 2 passed (Location overridden to Columbia, Dietary accumulated)")
 
     print("\n=== TEST 2: Conditional Orchestrator Routing (RAG-Only Query) ===")
@@ -90,6 +107,14 @@ def run_e2e_tests():
     assert res_rag["use_discovery"] is False
     assert res_rag["use_rag"] is True
     assert res_rag.get("final_answer")
+    print(
+        f"Test 2 RAG -> score={res_rag['rag_score']},"
+        f" retries={res_rag['rag_retry_count']}"
+    )
+    assert (
+        res_rag["rag_score"] >= 0.8
+    ), f"Expected >= 0.8, got {res_rag['rag_score']}"
+    assert res_rag["rag_retry_count"] == 0
     print("✓ Educational query skipped Discovery and answered via RAG")
 
     print("\n=== TEST 3: PII Redaction & Guardrail Filtering ===")
@@ -114,6 +139,14 @@ def run_e2e_tests():
     assert res_pii["pii_redacted"] is True
     assert "john@example.com" not in res_pii["user_query"]
     assert res_pii["guardrail_status"] == "allowed"
+    print(
+        f"Test 3 RAG -> score={res_pii['rag_score']},"
+        f" retries={res_pii['rag_retry_count']}"
+    )
+    assert (
+        res_pii["rag_score"] >= 0.8
+    ), f"Expected >= 0.8, got {res_pii['rag_score']}"
+    assert res_pii["rag_retry_count"] == 0
     print("✓ PII redacted cleanly without false-blocking the food query")
 
     print("\n=== TEST 4: Off-Topic & Prompt Injection Rejection ===")

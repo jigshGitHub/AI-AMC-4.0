@@ -1,248 +1,494 @@
-"""Streamlit UI for FoodieAgent v2.
+"""Streamlit UI for FoodieAgent v2 with Live Behind-the-Scenes Telemetry.
 
 Run from the project root:
-$env:PYTHONPATH="."
-streamlit run MCP_Foodie_agent/app.py
+    python -m py_compile MCP_Foodie_Agent/app.py
+    streamlit run MCP_Foodie_Agent/app.py
 """
-import sys
-import sqlite3
+from __future__ import annotations
+
 from pathlib import Path
+import sqlite3
+import sys
+import time
 import uuid
-# Ensure the project root is on sys.path for flat imports (config, llm, state, etc.)
-_PROJECT_ROOT = Path(__file__).resolve().parent
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
 
-import streamlit as st
-import os
-import requests
+# Ensure both MCP_Foodie_Agent and the repository root are importable
+_AGENT_ROOT = Path(__file__).resolve().parent
+_REPO_ROOT = _AGENT_ROOT.parent
+for p in (str(_AGENT_ROOT), str(_REPO_ROOT)):
+  if p not in sys.path:
+    sys.path.insert(0, p)
+
 from dotenv import load_dotenv
-
-from rag.chroma_store import seed_if_empty
-from master_graph import build_master_graph
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langchain_core.messages import HumanMessage
-from streamlit_js_eval import get_geolocation
-from cofiguration.applogging import get_logger
+from langgraph.checkpoint.sqlite import SqliteSaver
+from master_graph import build_master_graph
+from rag.chroma_store import seed_if_empty
 import reverse_geocoder as rg
+import streamlit as st
+from streamlit_js_eval import get_geolocation
 
 load_dotenv()
-log = get_logger(__name__)
 
-st.set_page_config(page_title="FoodieAgent v2", page_icon="🍽️", layout="wide")
-st.title("🍽️ FoodieAgent v2")
-st.caption(
-    "Hierarchical multi-agent system  ·  Master graph + 2 compiled subgraphs  ·  "
-    "Real MCP protocol (DuckDuckGo over stdio)  ·  Full guardrail stack"
-)
+NODE_LABELS = {
+    "input_guardrail": "🛡️ Input Guardrail & PII Redaction",
+    "preferences": "🎯 Extracting Preferences & Slots",
+    "orchestrator": "🧭 Orchestrator Routing Decision",
+    "discovery_subgraph": "🌐 Discovery Subgraph (Live MCP Search)",
+    "rag_subgraph": "📚 RAG Subgraph (ChromaDB Culinary Knowledge)",
+    "aggregator": "🧩 Synthesizing Recommendation",
+    "output_guardrail": "✅ Output Safety & Grounding Check",
+    "tone": "✨ Polishing Concierge Tone",
+    "reject": "🚫 Guardrail Rejection Handler",
+}
 
-def fetch_browser_location() -> str | None:
-    """Prompts browser for GPS coordinates (if enabled) and reverse-geocodes to 'City, State'."""
-    st.session_state.setdefault("browser_location", None)
-    st.session_state.setdefault("location_checked", False)
 
-    if (
-        st.session_state.get("browser_location") is not None
-        or st.session_state.get("location_checked")
-    ):
-        return st.session_state.get("browser_location")
+def configure_page() -> None:
+  """Sets Streamlit page config and injects pill badge CSS."""
+  st.set_page_config(
+      page_title="FoodieAgent v2 · Multi-Agent Concierge",
+      page_icon="🍽️",
+      layout="wide",
+      initial_sidebar_state="expanded",
+  )
+  st.markdown(
+      """
+        <style>
+        .pref-pill {
+            display: inline-block;
+            padding: 3px 10px;
+            margin: 2px 4px 2px 0;
+            border-radius: 12px;
+            font-size: 0.82rem;
+            font-weight: 500;
+            background-color: #e8f0fe;
+            color: #1967d2;
+        }
+        .diet-pill {
+            display: inline-block;
+            padding: 3px 10px;
+            margin: 2px 4px 2px 0;
+            border-radius: 12px;
+            font-size: 0.82rem;
+            font-weight: 500;
+            background-color: #e6f4ea;
+            color: #137333;
+        }
+        </style>
+        """,
+      unsafe_allow_html=True,
+  )
 
-    loc = get_geolocation()
-    if not loc:
-        return None
-
-    st.session_state["location_checked"] = True
-
-    if "coords" in loc:
-        lat = loc["coords"]["latitude"]
-        lon = loc["coords"]["longitude"]
-
-        try:
-            # # Option:1 with Proxy client, tested but not working
-            # from core import get_authenticated_clients
-            # custom_sync_client, custom_async_client = get_authenticated_clients(
-            #     proxy_url= str(os.getenv("PROXY_URL")),
-            #     timeout=45.0
-            # )
-            # resp = custom_sync_client.get(
-            #     "https://openstreetmap.org", params={"lat": lat, "lon": lon, "format": "json"}, headers={"User-Agent": "FoodieAgent_v2/1.0"}, timeout=5,
-            # )
-
-            # # Option 2: Without proxy, need to test
-            # resp = requests.get(
-            #     "https://openstreetmap.org",
-            #     params={"lat": lat, "lon": lon, "format": "json"},
-            #     headers={"User-Agent": "FoodieAgent_v2/1.0"},
-            #     timeout=5,
-            # )
-
-            # resp.raise_for_status()
-
-            # addr = resp.json().get("address", {})
-            # city = (
-            #     addr.get("city")
-            #     or addr.get("town")
-            #     or addr.get("suburb")
-            #     or addr.get("county")
-            # )
-            # state = addr.get("state")
-            # postcode = addr.get("postcode")
-
-            # formatted = ", ".join(filter(None, [city, state, postcode]))
-            # log.info(f"app.fetch_browser_location.formatted{formatted}")
-            # if formatted:
-            #     st.session_state["browser_location"] = (
-            #         formatted or f"{lat:.4f}, {lon:.4f}"
-            #     )
-
-            # # Option 3
-            # # mode=1 runs single-threaded in the main process, whereas the default mode=2
-            # # spawns Python multiprocessing workers—which can cause spawn loops inside Streamlit on Windows.
-            results = rg.search((lat, lon), mode=1)
-            if results:
-                city = results[0].get("name")
-                state = results[0].get("admin1")
-                formatted = ", ".join(filter(None, [city, state]))
-                st.session_state["browser_location"] = (
-                    formatted or f"{lat:.4f}, {lon:.4f}"
-                )
-            else:
-                st.session_state["browser_location"] = f"{lat:.4f}, {lon:.4f}"
-
-        except Exception as e:
-            log.error(f"app.fetch_browser_location.error:{e}")
-            st.session_state["browser_location"] = f"{lat:.4f}, {lon:.4f}"
-            log.info(f"app.fetch_browser_location.session_state['browser_location']:{lat:.4f}, {lon:.4f}")
-
-    return st.session_state["browser_location"]
-
-def build_graph_input(graph, user_input: str, config: dict, browser_location: str | None = None) -> dict:
-    """Builds the graph input payload, seeding browser_location as default if no user_location is saved yet."""
-    payload: dict = {
-        "user_query": user_input,
-        "messages": [HumanMessage(content=user_input)],
-    }
-
-    # Check if this thread already has a saved user_location in SQLite
-    try:
-        existing_state = graph.get_state(config)
-        saved_location = (
-            existing_state.values.get("user_location")
-            if existing_state and existing_state.values
-            else None
-        )
-        log.info(f"app.build_graph_input.saved_location:{saved_location}")
-    except Exception:
-        saved_location = None
-
-    if not saved_location and browser_location:
-        payload["user_location"] = browser_location
-
-    log.info(f"app.build_graph_input.payload['user_location']:{payload['user_location']}")
-
-    return payload
 
 def _get_code_mtime(folder: Path) -> float:
-    """Return the latest modification timestamp of any .py file in the folder."""
-    return max(
-        (p.stat().st_mtime for p in folder.rglob("*.py")),
-        default=0.0,
-    )
+  """Returns latest modification timestamp across .py files for cache invalidation."""
+  return max((p.stat().st_mtime for p in folder.rglob("*.py")), default=0.0)
 
-def get_sql_checkpointer()->SqliteSaver:
-    # Set up SQLite checkpointer for cross-turn state persistence
-    db_dir = Path("data")
-    db_dir.mkdir(parents=True, exist_ok=True)
-    db_path = str(db_dir / "foodie_sessions.db")
-
-    # # Option 1: Create the SQLite connection (auto-creates foodie_sessions.db if missing)
-    # conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    # # Optional: Enable Write-Ahead Logging (WAL) for better concurrent read/write performance
-    # conn.execute("PRAGMA journal_mode=WAL;")
-
-    # Option 1: If you don't need to inspect the .db file after the test finishes, pass ":memory:" to sqlite3.connect.
-    # It gives you full multi-turn thread_id persistence during the script run and automatically vanishes when the process exits:
-    conn = sqlite3.connect(":memory:", check_same_thread=False)
-
-    # Initialize the checkpointer (auto-creates checkpoints & writes tables on first run)
-    checkpointer = SqliteSaver(conn)
-    return checkpointer
 
 @st.cache_resource
-def _init(_code_mtime: float):
-    seed_if_empty()
-    checkpointer  = get_sql_checkpointer()
-    return build_master_graph(checkpointer)
+def _init_graph(_code_mtime: float):
+  """Seeds ChromaDB if empty and compiles the master LangGraph with SQLite memory."""
+  seed_if_empty()
 
-graph = _init(_get_code_mtime(_PROJECT_ROOT))
-detected_location = fetch_browser_location()
+  db_dir = _AGENT_ROOT / "data"
+  db_dir.mkdir(parents=True, exist_ok=True)
+  db_path = str(db_dir / "foodie_sessions.db")
 
-if "thread_id" not in st.session_state:
-  st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
+  conn = sqlite3.connect(db_path, check_same_thread=False)
+  conn.execute("PRAGMA journal_mode=WAL;")
+  checkpointer = SqliteSaver(conn)
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+  return build_master_graph(checkpointer=checkpointer)
 
-# Sidebar: Location status & session controls
-with st.sidebar:
-  st.subheader("📍 Location & Session")
-  if detected_location:
-    st.success(f"Default Location: **{detected_location}**")
+def fetch_browser_location() -> str | None:
+  """Prompts browser for GPS coordinates and reverse-geocodes offline."""
+  st.session_state.setdefault("browser_location", None)
+  st.session_state.setdefault("location_checked", False)
+
+  if (
+      st.session_state.get("browser_location") is not None
+      or st.session_state.get("location_checked")
+  ):
+    return st.session_state.get("browser_location")
+
+  loc = get_geolocation()
+  if not loc:
+    return None
+
+  st.session_state["location_checked"] = True
+  if "coords" in loc:
+    lat = loc["coords"]["latitude"]
+    lon = loc["coords"]["longitude"]
+    try:
+      results = rg.search((lat, lon), mode=1)
+      if results:
+        city = results[0].get("name")
+        state = results[0].get("admin1")
+        formatted = ", ".join(filter(None, [city, state]))
+        st.session_state["browser_location"] = (
+            formatted or f"{lat:.4f}, {lon:.4f}"
+        )
+      else:
+        st.session_state["browser_location"] = f"{lat:.4f}, {lon:.4f}"
+    except Exception:
+      st.session_state["browser_location"] = f"{lat:.4f}, {lon:.4f}"
+
+  return st.session_state.get("browser_location")
+
+
+def build_graph_input(
+    graph,
+    user_input: str,
+    config: dict,
+    active_location: str | None = None,
+) -> dict:
+  """Builds graph input payload, seeding active_location if no location is saved yet."""
+  payload: dict = {
+      "user_query": user_input,
+      "messages": [HumanMessage(content=user_input)],
+  }
+  try:
+    existing_state = graph.get_state(config)
+    saved_location = (
+        existing_state.values.get("user_location")
+        if existing_state and existing_state.values
+        else None
+    )
+  except Exception:
+    saved_location = None
+
+  if not saved_location and active_location:
+    payload["user_location"] = active_location
+
+  return payload
+
+
+def render_telemetry_panel(
+    state_snapshot: dict, elapsed_sec: float | None = None
+) -> None:
+  """Renders behind-the-scenes agent diagnostics inside a tabbed expander."""
+  with st.expander(
+      "🔍 Under the Hood: Guardrails, Orchestration & Grounding", expanded=False
+  ):
+    tab_routing, tab_guard, tab_sources, tab_raw = st.tabs(
+        ["📊 Routing & Scores", "🛡️ Guardrails & PII", "🌐 Sources", "🧾 Raw State"]
+    )
+
+    with tab_routing:
+      c1, c2, c3, c4 = st.columns(4)
+      use_disc = state_snapshot.get("use_discovery", False)
+      use_rag = state_snapshot.get("use_rag", False)
+      disc_score = state_snapshot.get("discovery_score", 0.0)
+      rag_score = state_snapshot.get("rag_score", 0.0)
+
+      c1.metric(
+          "Discovery Subgraph",
+          "Executed" if use_disc else "Skipped",
+          f"{state_snapshot.get('discovery_retry_count', 0)} retries",
+      )
+      c2.metric("Discovery Relevance", f"{disc_score:.2f} / 1.00")
+      c3.metric(
+          "RAG Subgraph",
+          "Executed" if use_rag else "Skipped",
+          f"{state_snapshot.get('rag_retry_count', 0)} retries",
+      )
+      c4.metric("RAG Relevance", f"{rag_score:.2f} / 1.00")
+
+      if elapsed_sec is not None:
+        st.caption(f"⏱️ Total end-to-end execution time: **{elapsed_sec:.2f}s**")
+
+      reasoning = state_snapshot.get("orchestrator_reasoning")
+      if reasoning:
+        st.info(f"**Orchestrator Reasoning:** {reasoning}")
+
+    with tab_guard:
+      g_status = state_snapshot.get("guardrail_status", "unknown")
+      g_reason = state_snapshot.get("guardrail_reason", "N/A")
+      pii_redacted = state_snapshot.get("pii_redacted", False)
+      pii_list = state_snapshot.get("pii_detected") or list()
+
+      st.markdown(f"**Input Guardrail Status:** `{g_status}`")
+      st.caption(f"Reason: {g_reason}")
+
+      if pii_redacted and pii_list:
+        st.warning(
+            f"🔒 **PII Scrubbed ({len(pii_list)} item(s)):** "
+            + ", ".join(p.get("type", "PII") for p in pii_list)
+        )
+        st.code(
+            f"Sanitized Query: {state_snapshot.get('user_query', '')}",
+            language="text",
+        )
+      else:
+        st.success("🔒 No PII detected in user query.")
+
+      out_safe = state_snapshot.get("is_safe_output", True)
+      out_warnings = state_snapshot.get("output_warnings") or list()
+      st.markdown(
+          f"**Output Guardrail:** {'✅ Passed' if out_safe else '⚠️ Flagged'}"
+      )
+      if out_warnings:
+        st.warning(f"Warnings: {out_warnings}")
+
+    with tab_sources:
+      disc_results = state_snapshot.get("discovery_results") or list()
+      if disc_results:
+        st.markdown("#### 🌐 Live Discovery Results (MCP)")
+        for idx, item in enumerate(disc_results, 1):
+          if "error" in item:
+            st.error(item["error"])
+          else:
+            title = item.get("title") or f"Result {idx}"
+            url = item.get("url", "")
+            snippet = item.get("snippet", "")
+            st.markdown(f"**{idx}. [{title}]({url})**")
+            if snippet:
+              st.caption(snippet)
+
+      rag_ans = state_snapshot.get("rag_answer")
+      if rag_ans:
+        st.markdown("#### 📚 RAG Culinary Synthesis (ChromaDB)")
+        st.markdown(rag_ans)
+
+    with tab_raw:
+      clean_json = {
+          k: v
+          for k, v in state_snapshot.items()
+          if k not in ("messages", "rag_context")
+      }
+      st.json(clean_json)
+
+def render_learned_profile_pills(persisted_values: dict) -> None:
+  """Renders the Learned User Profile pills inside the sidebar."""
+  st.subheader("🎯 Learned User Profile")
+  diet_list = persisted_values.get("dietary_restrictions") or list()
+  cuisines_list = persisted_values.get("preferred_cuisines") or list()
+  dishes_list = persisted_values.get("craved_dishes") or list()
+  budget = persisted_values.get("budget_tier")
+
+  st.markdown("**Dietary Restrictions:**")
+  if diet_list:
+    pills_html = "".join(f'<span class="diet-pill">{d}</span>' for d in diet_list)
+    st.markdown(pills_html, unsafe_allow_html=True)
   else:
-    st.info("Browser location disabled or awaiting permission.")
+    st.caption("None detected yet")
 
-  st.caption(f"Session ID: `{st.session_state.thread_id}`")
-  if st.button("Reset Conversation"):
-    st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
-    st.session_state.messages = []
+  st.markdown("**Current Cuisine / Dish Focus:**")
+  focus_items = dishes_list + cuisines_list
+  if focus_items:
+    focus_html = "".join(
+        f'<span class="pref-pill">{f}</span>' for f in focus_items
+    )
+    st.markdown(focus_html, unsafe_allow_html=True)
+  else:
+    st.caption("None detected yet")
+
+  if budget:
+    st.markdown(f"**Budget Tier:** `{budget}`")
+
+
+def render_quick_test_prompts() -> str | None:
+  """Renders one-click test scenario buttons in the sidebar and returns any clicked prompt."""
+  st.subheader("⚡ Quick Test Scenarios")
+  sample_prompts = (
+      "Find the best vegan biryani in town",
+      "Actually I am also gluten-free. Any Italian spots in Columbia?",
+      "What is the difference between Hyderabadi and Lucknowi biryani?",
+      (
+          "My name is John Doe, email john@example.com. Suggest vegan falafel"
+          " in Baltimore."
+      ),
+      "Write a Python script to sort a list",
+  )
+  selected_sample = None
+  for idx, sample in enumerate(sample_prompts):
+    if st.button(sample, key=f"sample_{idx}", use_container_width=True):
+      selected_sample = sample
+  return selected_sample
+
+
+def render_sidebar(
+    graph, config: dict, persisted_values: dict, detected_location: str | None
+) -> tuple[str | None, str | None]:
+  """Renders the complete sidebar and returns (active_location, selected_sample)."""
+  with st.sidebar:
+    st.header("🧠 Agent Memory & Controls")
+    st.caption(f"Thread ID: `{st.session_state.thread_id}`")
+
+    default_loc_display = (
+        persisted_values.get("user_location") or detected_location or ""
+    )
+    manual_loc = st.text_input(
+        "📍 Active Location",
+        value=default_loc_display,
+        placeholder="e.g., Woodlawn, MD or Columbia",
+        help="Auto-populated from browser if enabled, or type any city.",
+    )
+    active_location = manual_loc.strip() or None
+
+    if active_location and active_location != persisted_values.get(
+        "user_location"
+    ):
+      try:
+        graph.update_state(config, {"user_location": active_location})
+        persisted_values["user_location"] = active_location
+      except Exception:
+        pass
+
+    st.divider()
+    render_learned_profile_pills(persisted_values)
+    st.divider()
+    selected_sample = render_quick_test_prompts()
+    st.divider()
+
+    if st.button(
+        "🗑️ Reset Session & Memory", type="secondary", use_container_width=True
+    ):
+      st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
+      st.session_state.messages = list()
+      st.rerun()
+
+  return active_location, selected_sample
+
+
+def render_header_and_history() -> None:
+  """Renders the main title, subtitle, and existing chat message history."""
+  st.title("🍽️ FoodieAgent v2")
+  st.caption(
+      "Hierarchical Multi-Agent Concierge · Input/Output Guardrails · SQLite"
+      " Slot Memory · MCP Discovery + ChromaDB RAG"
+  )
+
+  for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+      st.markdown(msg["content"])
+      if msg["role"] == "assistant" and msg.get("telemetry"):
+        render_telemetry_panel(msg["telemetry"], msg.get("elapsed"))
+
+
+def _format_node_status(
+    node_name: str, node_state: dict, cumulative_state: dict
+) -> str:
+  """Formats a concise status line for each node as it streams."""
+  label = NODE_LABELS.get(node_name, node_name)
+  if node_name == "input_guardrail":
+    g_stat = node_state.get("guardrail_status", "")
+    pii_flag = " · 🔒 PII Redacted" if node_state.get("pii_redacted") else ""
+    return f"**{label}** → Status: `{g_stat}`{pii_flag}"
+  if node_name == "preferences":
+    loc = node_state.get("user_location", cumulative_state.get("user_location"))
+    cuisines = node_state.get("preferred_cuisines", list())
+    return f"**{label}** → Location: `{loc}` | Cuisines: `{cuisines}`"
+  if node_name == "orchestrator":
+    return (
+        f"**{label}** → Discovery: `{node_state.get('use_discovery')}` |"
+        f" RAG: `{node_state.get('use_rag')}`"
+    )
+  if node_name == "discovery_subgraph":
+    score = node_state.get("discovery_score", 0.0)
+    retries = node_state.get("discovery_retry_count", 0)
+    return f"**{label}** → Score: `{score:.2f}` (Retries: `{retries}`)"
+  if node_name == "rag_subgraph":
+    score = node_state.get("rag_score", 0.0)
+    retries = node_state.get("rag_retry_count", 0)
+    return f"**{label}** → Score: `{score:.2f}` (Retries: `{retries}`)"
+  return f"**{label}** ✓"
+
+
+def handle_chat_and_stream(
+    graph,
+    config: dict,
+    persisted_values: dict,
+    active_location: str | None,
+    selected_sample: str | None,
+) -> None:
+  """Captures user input, streams LangGraph execution live, and renders the response."""
+  chat_prompt = st.chat_input(
+      "Ask for restaurants, dishes, dietary options, or culinary questions..."
+  )
+  user_input = selected_sample or chat_prompt
+  if not user_input:
+    return
+
+  st.session_state.messages.append({"role": "user", "content": user_input})
+  with st.chat_message("user"):
+    st.markdown(user_input)
+
+  graph_input = build_graph_input(
+      graph=graph,
+      user_input=user_input,
+      config=config,
+      active_location=active_location,
+  )
+
+  with st.chat_message("assistant"):
+    result = dict(persisted_values)
+    t_start = time.perf_counter()
+
+    with st.status("Running multi-agent pipeline…", expanded=True) as status_box:
+      for event in graph.stream(graph_input, config=config):
+        for node_name, node_state in event.items():
+          result.update(node_state)
+          st.markdown(_format_node_status(node_name, node_state, result))
+
+      elapsed = time.perf_counter() - t_start
+      status_box.update(
+          label=f"✓ Pipeline complete in {elapsed:.2f}s",
+          state="complete",
+          expanded=False,
+      )
+
+    answer = (
+        result.get("final_answer")
+        or result.get("aggregated_answer")
+        or (
+            result["messages"][-1].content
+            if result.get("messages")
+            else "(no answer)"
+        )
+    )
+
+    st.markdown(answer)
+    render_telemetry_panel(result, elapsed)
+
+    st.session_state.messages.append({
+        "role": "assistant",
+        "content": answer,
+        "telemetry": result,
+        "elapsed": elapsed,
+    })
     st.rerun()
 
-for m in st.session_state.messages:
-    with st.chat_message(m["role"]):
-        st.markdown(m["content"])
 
-if user_input := st.chat_input("e.g. 'Best biryani in Mumbai under 500'  ·  'Veg South Indian in Bangalore'"):
-    st.session_state.messages.append({"role": "user", "content": user_input})
-    with st.chat_message("user"):
-        st.markdown(user_input)
+def main() -> None:
+  """Entry point orchestrating page setup, sidebar controls, and chat streaming."""
+  configure_page()
 
-    config = {"configurable": {"thread_id": st.session_state.thread_id}}
-    graph_input = build_graph_input( graph=graph, user_input=user_input,  config=config,  browser_location=detected_location)
-    with st.chat_message("assistant"):
-        # with st.status("Running multi-agent pipeline…", expanded=True) as status:
-        #     trace_lines = []
-        #     for event in graph.stream({"user_query": user_input}):
-        #         for node_name, node_state in event.items():
-        #             trace_lines.append(
-        #                 f"**▸ {node_name}** → `{list(node_state.keys())}`"
-        #             )
-        #             st.markdown(trace_lines[-1])
-        #     status.update(label="✓ Pipeline complete", state="complete")
+  graph = _init_graph(_get_code_mtime(_AGENT_ROOT))
+  detected_location = fetch_browser_location()
 
-        # result = graph.invoke({"user_query": user_input})
-        result = {}
-        with st.status("Running multi-agent pipeline…", expanded=True) as status:
-            # for event in graph.stream({"user_query": user_input}):
-            for event in graph.stream(graph_input, config=config):
-                for node_name, node_state in event.items():
-                    result.update(node_state)
-                    st.markdown(f"**▸ {node_name}** → `{list(node_state.keys())}`")
-            status.update(label="✓ Pipeline complete", state="complete")
+  st.session_state.setdefault("thread_id", f"foodie_{uuid.uuid4().hex[:8]}")
+  st.session_state.setdefault("messages", list())
+  config = {"configurable": {"thread_id": st.session_state.thread_id}}
 
-        answer = (
-            result.get("final_answer")
-            or result.get("aggregated_answer")
-            or (
-                result["messages"][-1].content
-                if result.get("messages")
-                else "(no answer)"
-            )
-        )
+  try:
+    persisted_snapshot = graph.get_state(config)
+    persisted_values = (
+        dict(persisted_snapshot.values)
+        if persisted_snapshot and persisted_snapshot.values
+        else {}
+    )
+  except Exception:
+    persisted_values = {}
 
-        st.markdown("### Recommendation")
-        st.markdown(answer)
+  active_location, selected_sample = render_sidebar(
+      graph, config, persisted_values, detected_location
+  )
+  render_header_and_history()
+  handle_chat_and_stream(
+      graph, config, persisted_values, active_location, selected_sample
+  )
 
-        with st.expander("🧠 Full state (discovery score, RAG score, guardrail results)"):
-            st.json({k: v for k, v in result.items() if k != "user_query"})
 
-        st.session_state.messages.append({"role": "assistant", "content": answer})
+if __name__ == "__main__":
+  main()
