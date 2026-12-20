@@ -308,14 +308,34 @@ def render_quick_test_prompts() -> str | None:
   return selected_sample
 
 
-def render_sidebar(
-    graph, config: dict, persisted_values: dict, detected_location: str | None
-) -> tuple[str | None, str | None]:
-  """Renders the complete sidebar and returns (active_location, selected_sample)."""
+def render_sidebar(graph, config: dict, persisted_values: dict, detected_location: str | None, saved_threads: list[str],) -> tuple[str | None, str | None]:
+  """Renders the complete sidebar with SQLite thread switcher, location control, and memory pills."""
   with st.sidebar:
     st.header("🧠 Agent Memory & Controls")
     st.caption(f"Thread ID: `{st.session_state.thread_id}`")
 
+    #Saved SQLite Session Switcher
+    current_tid = st.session_state.thread_id
+    thread_options = list(dict.fromkeys([current_tid] + saved_threads))
+    selected_tid = st.selectbox(
+        "💬 Saved Sessions (SQLite)",
+        options=thread_options,
+        index=thread_options.index(current_tid),
+        help="Switch between previously persisted dining threads.",
+    )
+    if selected_tid != current_tid:
+      st.session_state.thread_id = selected_tid
+      st.session_state.pop("messages", None)
+      st.rerun()
+
+    if st.button("➕ Start New Session", use_container_width=True):
+      st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
+      st.session_state.messages = list()
+      st.rerun()
+
+    st.divider()
+
+    # Active Location Input (auto-filled from SQLite/browser or manually overridden)
     default_loc_display = (
         persisted_values.get("user_location") or detected_location or ""
     )
@@ -337,11 +357,15 @@ def render_sidebar(
         pass
 
     st.divider()
+    # Learned User Profile Pills
     render_learned_profile_pills(persisted_values)
+
     st.divider()
+    # 4. One-Click Test Prompts
     selected_sample = render_quick_test_prompts()
     st.divider()
 
+    # Clear Current Thread
     if st.button(
         "🗑️ Reset Session & Memory", type="secondary", use_container_width=True
     ):
@@ -460,6 +484,26 @@ def handle_chat_and_stream(
     })
     st.rerun()
 
+def _list_saved_threads() -> list[str]:
+  """Returns saved thread_ids from SQLite ordered from newest to oldest."""
+  db_path = _AGENT_ROOT / "data" / "foodie_sessions.db"
+  if not db_path.exists():
+    return []
+  with sqlite3.connect(str(db_path)) as conn:
+    rows = conn.execute(
+        "SELECT thread_id FROM checkpoints GROUP BY thread_id ORDER BY"
+        " MAX(rowid) DESC"
+    ).fetchall()
+  return [r[0] for r in rows if r[0]]
+
+
+def _hydrate_chat_from_state(persisted_values: dict) -> list[dict]:
+  """Rebuilds Streamlit chat bubbles from LangGraph's saved messages."""
+  restored = []
+  for msg in persisted_values.get("messages") or []:
+    role = "user" if getattr(msg, "type", "") == "human" else "assistant"
+    restored.append({"role": role, "content": msg.content})
+  return restored
 
 def main() -> None:
   """Entry point orchestrating page setup, sidebar controls, and chat streaming."""
@@ -470,6 +514,12 @@ def main() -> None:
 
   st.session_state.setdefault("thread_id", f"foodie_{uuid.uuid4().hex[:8]}")
   st.session_state.setdefault("messages", list())
+
+  saved_threads = _list_saved_threads()
+  if "thread_id" not in st.session_state:
+    st.session_state.thread_id = (
+        saved_threads[0] if saved_threads else f"foodie_{uuid.uuid4().hex[:8]}"
+    )
   config = {"configurable": {"thread_id": st.session_state.thread_id}}
 
   try:
@@ -482,8 +532,11 @@ def main() -> None:
   except Exception:
     persisted_values = {}
 
+  if "messages" not in st.session_state:
+    st.session_state.messages = _hydrate_chat_from_state(persisted_values)
+
   active_location, selected_sample = render_sidebar(
-      graph, config, persisted_values, detected_location
+      graph, config, persisted_values, detected_location, saved_threads
   )
   render_header_and_history()
   handle_chat_and_stream(
