@@ -1,6 +1,8 @@
-###################################################################################
-# Run from root folder like this .\MCP_Foodie_Agent\tests\test_ddg_with_proxy.ps1 #
-###################################################################################
+#############################################################################################
+# Run from root folder like this                                                            #
+# powershell -ExecutionPolicy Bypass -File .\MCP_Foodie_Agent\tests\test_ddg_with_proxy.ps1 #
+# .\MCP_Foodie_Agent\tests\test_ddg_with_proxy.ps1                                          #
+#############################################################################################
 $ErrorActionPreference = "Stop"
 
 Write-Host "=== Testing DuckDuckGo Client WITH PROXY_URL ===" -ForegroundColor Cyan
