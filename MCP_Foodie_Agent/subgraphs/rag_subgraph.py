@@ -19,7 +19,10 @@ RAG_EVAL_PROMPT = ChatPromptTemplate.from_messages([
     (
         "system",
         "Score the relevance (0.0 to 1.0) of the retrieved knowledge-base"
-        " chunks to the user's cuisine, dish, or dietary question.",
+        " chunks to the culinary, ingredient, or dietary aspects of the"
+        " user's request. Note: This knowledge base provides culinary and"
+        " dietary facts—do NOT penalize chunks for omitting specific"
+        " restaurant names or addresses.",
     ),
     (
         "human",

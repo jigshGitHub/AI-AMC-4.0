@@ -50,7 +50,7 @@ def mcp_tool_execution_node(state: foodie_agent_state) -> dict:
 
     try:
         logger.info(f"mcp_tool_execution_node (attempt {retry + 1}) query: {query}")
-        results = mcp_search(query, max_results=5)
+        results = mcp_search(query, max_results=5, location=location or None, cuisine_or_dish=(dishes or cuisines) or None,)
     except Exception as e:
         logger.error(f"MCP search failed: {e}")
         results = [{"error": f"MCP call failed: {e}"}]
