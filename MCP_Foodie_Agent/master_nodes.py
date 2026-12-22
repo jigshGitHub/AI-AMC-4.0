@@ -349,7 +349,10 @@ def reject_node(state: foodie_agent_state) -> dict:
             "I can only help with restaurant and food questions. "
             f"({state.get('guardrail_status')}: {state.get('guardrail_reason')})"
         )
-    return {"final_answer": reply}
+    return {
+        "final_answer": reply,
+        "messages": [AIMessage(content=reply)],
+    }
 
 AGGREGATOR_PROMPT = ChatPromptTemplate.from_messages([
     (

@@ -31,6 +31,26 @@ from streamlit_js_eval import get_geolocation
 
 load_dotenv()
 
+import logging
+class ListLogHandler(logging.Handler):
+  """Captures formatted log records into a Python list during a single graph run."""
+
+  def __init__(self) -> None:
+    super().__init__()
+    self.records: list[str] = []
+    self.setFormatter(
+        logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            datefmt="%H:%M:%S",
+        )
+    )
+
+  def emit(self, record: logging.LogRecord) -> None:
+    try:
+      self.records.append(self.format(record))
+    except Exception:
+      pass
+
 NODE_LABELS = {
     "input_guardrail": "🛡️ Input Guardrail & PII Redaction",
     "preferences": "🎯 Extracting Preferences & Slots",
@@ -98,7 +118,7 @@ def _init_graph(_code_mtime: float):
   conn = sqlite3.connect(db_path, check_same_thread=False)
   conn.execute("PRAGMA journal_mode=WAL;")
   checkpointer = SqliteSaver(conn)
-
+  checkpointer.setup()
   return build_master_graph(checkpointer=checkpointer)
 
 def fetch_browser_location() -> str | None:
@@ -171,8 +191,8 @@ def render_telemetry_panel(
   with st.expander(
       "🔍 Under the Hood: Guardrails, Orchestration & Grounding", expanded=False
   ):
-    tab_routing, tab_guard, tab_sources, tab_raw = st.tabs(
-        ["📊 Routing & Scores", "🛡️ Guardrails & PII", "🌐 Sources", "🧾 Raw State"]
+    tab_routing, tab_guard, tab_sources, tab_logs, tab_raw = st.tabs(
+        ["📊 Routing & Scores", "🛡️ Guardrails & PII", "🌐 Sources", "📜 Execution Logs","🧾 Raw State"]
     )
 
     with tab_routing:
@@ -257,6 +277,16 @@ def render_telemetry_panel(
         st.markdown("#### 📚 RAG Culinary Synthesis (ChromaDB)")
         st.markdown(rag_ans)
 
+    with tab_logs:
+      logs = state_snapshot.get("_execution_logs") or list()
+      if logs:
+        st.caption(
+            f"Captured {len(logs)} backend log events during this execution:"
+        )
+        st.code("\n".join(logs), language="log")
+      else:
+        st.info("No backend logs captured for this turn.")
+
     with tab_raw:
       clean_json = {
           k: v
@@ -303,13 +333,27 @@ def render_quick_test_prompts() -> str | None:
       selected_sample = sample
   return selected_sample
 
+def _start_new_session_callback() -> None:
+  """Runs before widgets instantiate on rerun so selectbox state updates safely."""
+  new_tid = f"foodie_{uuid.uuid4().hex[:8]}"
+  st.session_state.setdefault("known_threads", [])
+  st.session_state.known_threads.insert(0, new_tid)
+  st.session_state["thread_id"] = new_tid
+  st.session_state["session_selector"] = new_tid
+  st.session_state["messages"] = list()
 
-def render_sidebar(graph, config: dict,  persisted_values: dict, detected_location: str | None, saved_threads: list[str],) -> tuple[str | None, str | None]:
+def render_sidebar(
+    graph,
+    config: dict,
+    persisted_values: dict,
+    detected_location: str | None,
+    saved_threads: list[str],
+) -> tuple[str | None, str | None]:
   """Renders the sidebar with SQLite thread switcher, location control, and editable memory."""
   with st.sidebar:
     st.header("🧠 Agent Memory & Controls")
 
-    #Saved SQLite Session Switcher
+    # 1. Saved SQLite Session Switcher
     st.session_state.setdefault("known_threads", [])
     for tid in saved_threads:
       if tid not in st.session_state.known_threads:
@@ -319,34 +363,38 @@ def render_sidebar(graph, config: dict,  persisted_values: dict, detected_locati
     if current_tid not in st.session_state.known_threads:
       st.session_state.known_threads.insert(0, current_tid)
 
+    # Set selectbox key BEFORE instantiating st.selectbox
+    if st.session_state.get("session_selector") != current_tid:
+      st.session_state["session_selector"] = current_tid
+
     thread_options = list(st.session_state.known_threads)
     selected_tid = st.selectbox(
         "💬 Saved Sessions (SQLite)",
         options=thread_options,
-        index=thread_options.index(current_tid),
         key="session_selector",
         help="Switch between previously persisted dining threads.",
     )
     if selected_tid != current_tid:
-      st.session_state.thread_id = selected_tid
+      st.session_state["thread_id"] = selected_tid
       st.session_state.pop("messages", None)
       st.rerun()
 
-    if st.button("➕ Start New Session", use_container_width=True):
-      st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
-      st.session_state.messages = list()
-      st.rerun()
+    st.button(
+        "➕ Start New Session",
+        on_click=_start_new_session_callback,
+        use_container_width=True,
+    )
 
     st.divider()
 
-    # Active Location Input (auto-filled from SQLite/browser or manually overridden)
+    # 2. Active Location Input
     default_loc_display = (
         persisted_values.get("user_location") or detected_location or ""
     )
     manual_loc = st.text_input(
         "📍 Active Location",
         value=default_loc_display,
-        placeholder="e.g., Ellicott City, MD or Columbia",
+        placeholder="e.g., Woodlawn, MD or Columbia",
         help="Auto-populated from saved memory/browser, or type any city.",
     )
     active_location = manual_loc.strip() or None
@@ -361,23 +409,24 @@ def render_sidebar(graph, config: dict,  persisted_values: dict, detected_locati
         pass
 
     st.divider()
-    # Editable Learned User Profile Pills (Pass graph, config, persisted_values)
+
+    # 3. Editable Learned User Profile Pills
     render_learned_profile_pills(graph, config, persisted_values)
     st.divider()
+
     # 4. One-Click Test Prompts
     selected_sample = render_quick_test_prompts()
     st.divider()
 
-    # Clear Current Thread
-    if st.button(
-        "🗑️ Reset Current Session", type="secondary", use_container_width=True
-    ):
-      st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
-      st.session_state.messages = list()
-      st.rerun()
+    # 5. Reset Current Session
+    st.button(
+        "🗑️ Reset Current Session",
+        type="secondary",
+        on_click=_start_new_session_callback,
+        use_container_width=True,
+    )
 
   return active_location, selected_sample
-
 
 def render_header_and_history() -> None:
   """Renders the main title, subtitle, and existing chat message history."""
@@ -453,18 +502,27 @@ def handle_chat_and_stream(
     result = dict(persisted_values)
     t_start = time.perf_counter()
 
-    with st.status("Running multi-agent pipeline…", expanded=True) as status_box:
-      for event in graph.stream(graph_input, config=config):
-        for node_name, node_state in event.items():
-          result.update(node_state)
-          st.markdown(_format_node_status(node_name, node_state, result))
+    log_handler = ListLogHandler()
+    root_logger = logging.getLogger()
+    root_logger.addHandler(log_handler)
 
-      elapsed = time.perf_counter() - t_start
-      status_box.update(
-          label=f"✓ Pipeline complete in {elapsed:.2f}s",
-          state="complete",
-          expanded=False,
-      )
+    try:
+      with st.status("Running multi-agent pipeline…", expanded=True) as status_box:
+        for event in graph.stream(graph_input, config=config):
+          for node_name, node_state in event.items():
+            result.update(node_state)
+            st.markdown(_format_node_status(node_name, node_state, result))
+
+        elapsed = time.perf_counter() - t_start
+        status_box.update(
+            label=f"✓ Pipeline complete in {elapsed:.2f}s",
+            state="complete",
+            expanded=False,
+        )
+    finally:
+      root_logger.removeHandler(log_handler)
+
+    result["_execution_logs"] = log_handler.records
 
     answer = (
         result.get("final_answer")
@@ -492,12 +550,15 @@ def _list_saved_threads() -> list[str]:
   db_path = _AGENT_ROOT / "data" / "foodie_sessions.db"
   if not db_path.exists():
     return []
-  with sqlite3.connect(str(db_path)) as conn:
-    rows = conn.execute(
-        "SELECT thread_id FROM checkpoints GROUP BY thread_id ORDER BY"
-        " MAX(rowid) DESC"
-    ).fetchall()
-  return [r[0] for r in rows if r[0]]
+  try:
+      with sqlite3.connect(str(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT thread_id FROM checkpoints GROUP BY thread_id ORDER BY"
+            " MAX(rowid) DESC"
+        ).fetchall()
+      return [r[0] for r in rows if r[0]]
+  except sqlite3.OperationalError:
+      return []
 
 
 def _hydrate_chat_from_state(persisted_values: dict) -> list[dict]:
@@ -507,9 +568,6 @@ def _hydrate_chat_from_state(persisted_values: dict) -> list[dict]:
     role = "user" if getattr(msg, "type", "") == "human" else "assistant"
     restored.append({"role": role, "content": msg.content})
   return restored
-
-
-
 
 from urllib.parse import quote_plus
 

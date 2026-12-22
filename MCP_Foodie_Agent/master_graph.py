@@ -18,9 +18,9 @@ from subgraphs.rag_subgraph import build_rag_subgraph
 
 log = get_logger(__name__)
 
-def _route_after_input_guard(state: foodie_agent_state,) -> str:
-    if state.get("guardrail_status") == "allowed":
-        log.info(f"{state.get('guardrail_reason')}")
+def _route_after_input_guard(state: foodie_agent_state,) -> Literal["route_preferences", "route_reject"]:
+    status = str(state.get("guardrail_status") or "").strip().lower()
+    if status == "allowed":
         return "route_preferences"
     return "route_reject"
 
