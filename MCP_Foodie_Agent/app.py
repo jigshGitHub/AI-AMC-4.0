@@ -233,6 +233,7 @@ def render_telemetry_panel(
 
     with tab_sources:
       disc_results = state_snapshot.get("discovery_results") or list()
+      user_loc = state_snapshot.get("user_location")
       if disc_results:
         st.markdown("#### 🌐 Live Discovery Results (MCP)")
         for idx, item in enumerate(disc_results, 1):
@@ -242,7 +243,12 @@ def render_telemetry_panel(
             title = item.get("title") or f"Result {idx}"
             url = item.get("url", "")
             snippet = item.get("snippet", "")
-            st.markdown(f"**{idx}. [{title}]({url})**")
+            maps_url = _build_maps_url(title, user_loc)
+
+            st.markdown(
+                f"**{idx}. [{title}]({url})** &nbsp;·&nbsp; [🗺️ Open in"
+                f" Maps]({maps_url})"
+            )
             if snippet:
               st.caption(snippet)
 
@@ -259,33 +265,23 @@ def render_telemetry_panel(
       }
       st.json(clean_json)
 
-def render_learned_profile_pills(persisted_values: dict) -> None:
-  """Renders the Learned User Profile pills inside the sidebar."""
+def render_learned_profile_pills(
+    graph, config: dict, persisted_values: dict
+) -> None:
+  """Displays active restrictions with one-click removal buttons synced to SQLite."""
   st.subheader("🎯 Learned User Profile")
-  diet_list = persisted_values.get("dietary_restrictions") or list()
-  cuisines_list = persisted_values.get("preferred_cuisines") or list()
-  dishes_list = persisted_values.get("craved_dishes") or list()
-  budget = persisted_values.get("budget_tier")
+  diet_list = list(persisted_values.get("dietary_restrictions") or [])
 
-  st.markdown("**Dietary Restrictions:**")
+  st.markdown("**Dietary Restrictions (click × to remove):**")
   if diet_list:
-    pills_html = "".join(f'<span class="diet-pill">{d}</span>' for d in diet_list)
-    st.markdown(pills_html, unsafe_allow_html=True)
+    cols = st.columns(min(len(diet_list), 3))
+    for i, item in enumerate(diet_list):
+      if cols[i % 3].button(f"🥗 {item} ×", key=f"rm_diet_{item}_{i}"):
+        updated = [d for d in diet_list if d != item]
+        graph.update_state(config, {"dietary_restrictions": updated})
+        st.rerun()
   else:
     st.caption("None detected yet")
-
-  st.markdown("**Current Cuisine / Dish Focus:**")
-  focus_items = dishes_list + cuisines_list
-  if focus_items:
-    focus_html = "".join(
-        f'<span class="pref-pill">{f}</span>' for f in focus_items
-    )
-    st.markdown(focus_html, unsafe_allow_html=True)
-  else:
-    st.caption("None detected yet")
-
-  if budget:
-    st.markdown(f"**Budget Tier:** `{budget}`")
 
 
 def render_quick_test_prompts() -> str | None:
@@ -308,19 +304,27 @@ def render_quick_test_prompts() -> str | None:
   return selected_sample
 
 
-def render_sidebar(graph, config: dict, persisted_values: dict, detected_location: str | None, saved_threads: list[str],) -> tuple[str | None, str | None]:
-  """Renders the complete sidebar with SQLite thread switcher, location control, and memory pills."""
+def render_sidebar(graph, config: dict,  persisted_values: dict, detected_location: str | None, saved_threads: list[str],) -> tuple[str | None, str | None]:
+  """Renders the sidebar with SQLite thread switcher, location control, and editable memory."""
   with st.sidebar:
     st.header("🧠 Agent Memory & Controls")
-    st.caption(f"Thread ID: `{st.session_state.thread_id}`")
 
     #Saved SQLite Session Switcher
+    st.session_state.setdefault("known_threads", [])
+    for tid in saved_threads:
+      if tid not in st.session_state.known_threads:
+        st.session_state.known_threads.append(tid)
+
     current_tid = st.session_state.thread_id
-    thread_options = list(dict.fromkeys([current_tid] + saved_threads))
+    if current_tid not in st.session_state.known_threads:
+      st.session_state.known_threads.insert(0, current_tid)
+
+    thread_options = list(st.session_state.known_threads)
     selected_tid = st.selectbox(
         "💬 Saved Sessions (SQLite)",
         options=thread_options,
         index=thread_options.index(current_tid),
+        key="session_selector",
         help="Switch between previously persisted dining threads.",
     )
     if selected_tid != current_tid:
@@ -342,8 +346,8 @@ def render_sidebar(graph, config: dict, persisted_values: dict, detected_locatio
     manual_loc = st.text_input(
         "📍 Active Location",
         value=default_loc_display,
-        placeholder="e.g., Woodlawn, MD or Columbia",
-        help="Auto-populated from browser if enabled, or type any city.",
+        placeholder="e.g., Ellicott City, MD or Columbia",
+        help="Auto-populated from saved memory/browser, or type any city.",
     )
     active_location = manual_loc.strip() or None
 
@@ -357,9 +361,8 @@ def render_sidebar(graph, config: dict, persisted_values: dict, detected_locatio
         pass
 
     st.divider()
-    # Learned User Profile Pills
-    render_learned_profile_pills(persisted_values)
-
+    # Editable Learned User Profile Pills (Pass graph, config, persisted_values)
+    render_learned_profile_pills(graph, config, persisted_values)
     st.divider()
     # 4. One-Click Test Prompts
     selected_sample = render_quick_test_prompts()
@@ -367,7 +370,7 @@ def render_sidebar(graph, config: dict, persisted_values: dict, detected_locatio
 
     # Clear Current Thread
     if st.button(
-        "🗑️ Reset Session & Memory", type="secondary", use_container_width=True
+        "🗑️ Reset Current Session", type="secondary", use_container_width=True
     ):
       st.session_state.thread_id = f"foodie_{uuid.uuid4().hex[:8]}"
       st.session_state.messages = list()
@@ -504,6 +507,15 @@ def _hydrate_chat_from_state(persisted_values: dict) -> list[dict]:
     role = "user" if getattr(msg, "type", "") == "human" else "assistant"
     restored.append({"role": role, "content": msg.content})
   return restored
+
+
+
+
+from urllib.parse import quote_plus
+
+def _build_maps_url(title: str, location: str | None) -> str:
+  q = f"{title} {location}".strip() if location else title
+  return f"https://google.com{quote_plus(q)}"
 
 def main() -> None:
   """Entry point orchestrating page setup, sidebar controls, and chat streaming."""

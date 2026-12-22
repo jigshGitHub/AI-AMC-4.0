@@ -166,6 +166,44 @@ def _format_overpass_elements(
 DDG_HTML_URL = urlunparse(("https", "html." + "duckduckgo.com", "/html/", "", "", ""))
 DDG_LITE_URL = urlunparse(("https", "lite." + "duckduckgo.com", "/lite/", "", "", ""))
 
+OVERPASS_MIRRORS = (
+    urlunparse(("https", "overpass-api.de", "/api/interpreter", "", "", "")),
+    urlunparse(
+        ("https", "overpass.kumi.systems", "/api/interpreter", "", "", "")
+    ),
+)
+def _search_via_overpass_direct(query: str, max_results: int = 5) -> list[dict]:
+  """Direct Nominatim + Overpass venue lookup when DuckDuckGo rate-limits without a proxy."""
+  import httpx
+
+  headers = {"User-Agent": "FoodieAgent_v2/1.0 (contact@foodieagent.local)"}
+  location, keywords, is_vegan = _extract_location_and_keywords(query)
+  if not location:
+    return []
+
+  with httpx.Client(timeout=15.0, headers=headers) as client:
+    geo_resp = client.get(
+        NOMINATIM_URL, params={"q": location, "format": "json", "limit": 1}
+    )
+    geo_resp.raise_for_status()
+    geo_data = geo_resp.json()
+    if not geo_data:
+      return []
+
+    lat, lon = float(geo_data[0]["lat"]), float(geo_data[0]["lon"])
+    ql = _build_overpass_query(lat, lon, keywords, is_vegan)
+
+    for mirror_url in OVERPASS_MIRRORS:
+      try:
+        op_resp = client.post(mirror_url, data={"data": ql})
+        op_resp.raise_for_status()
+        elements = op_resp.json().get("elements", [])
+        results = _format_overpass_elements(elements, location, max_results)
+        if results:
+          return results
+      except Exception as err:
+        logger.warning(f"[OverpassDirect] Mirror {mirror_url} failed: {err}")
+  return []
 
 DDG_HEADERS = {
     "User-Agent": (
@@ -507,8 +545,20 @@ def _run_in_fresh_thread(coro) -> list[dict]:
     Required because Streamlit runs in a thread that may already have an event
     loop, and asyncio.run() raises RuntimeError if called inside a running loop.
     """
+    def _ignore_win_pipe_reset(loop, context):
+        exc = context.get("exception")
+        if isinstance(exc, ConnectionResetError):
+            return
+        loop.default_exception_handler(context)
+
     def _target():
-        return asyncio.run(coro)
+        loop = asyncio.new_event_loop()
+        loop.set_exception_handler(_ignore_win_pipe_reset)
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(_target).result(timeout=30)
@@ -570,13 +620,34 @@ def search(query: str, max_results: int = 5) -> list[dict]:
         raise RuntimeError("MCP returned only errors")
     except Exception as mcp_err:
         logger.warning(f"[MCP] Falling back to Python SDK ({mcp_err})")
-        try:
-            if _has_proxy():
+        if _has_proxy():
+            try:
                 return _search_via_proxy_httpx(query, max_results)
-            return _search_via_sdk(query, max_results)
+            except Exception as proxy_err:
+                logger.error(f"[Search] Proxy fallback failed: {proxy_err}")
+                return [{"error": f"All search methods failed: {proxy_err}"}]
+
+        try:
+            sdk_results = _search_via_sdk(query, max_results)
+            if sdk_results and _is_valid_mcp_results(sdk_results):
+                return sdk_results
         except Exception as sdk_err:
-            logger.error(f"[Search] All search methods failed: {sdk_err}")
-            return [{"error": f"All search methods failed: {sdk_err}"}]
+            logger.warning(
+                f"[DDGS] SDK failed ({sdk_err}); trying Overpass direct fallback..."
+            )
+
+        try:
+            osm_results = _search_via_overpass_direct(query, max_results)
+            if osm_results:
+                logger.info(
+                    f"[OverpassDirect] Returned {len(osm_results)} venues for:"
+                    f" {query}"
+                )
+                return osm_results
+        except Exception as osm_err:
+            logger.error(f"[Search] All search methods failed: {osm_err}")
+
+        return [{"error": "All search methods failed: No results found."}]
 
 
 async def asearch(query: str, max_results: int = 5) -> list[dict]:
@@ -607,13 +678,33 @@ async def asearch(query: str, max_results: int = 5) -> list[dict]:
             raise RuntimeError("MCP returned bot-block or empty results")
         raise RuntimeError("MCP returned only errors")
     except Exception as mcp_err:
-        logger.warning(f"[AsyncMCP] Falling back to Python SDK ({mcp_err})")
-        try:
-            if _has_proxy():
-                return await _asearch_via_proxy_httpx(query, max_results)
-            return await asyncio.to_thread(_search_via_sdk, query, max_results)
-        except Exception as sdk_err:
-            logger.error(f"[AsyncSearch] All search methods failed: {sdk_err}")
-            return [{"error": f"All search methods failed: {sdk_err}"}]
+        logger.warning(f"[MCP] Falling back to Python SDK ({mcp_err})")
+        if _has_proxy():
+            try:
+                return _search_via_proxy_httpx(query, max_results)
+            except Exception as proxy_err:
+                logger.error(f"[Search] Proxy fallback failed: {proxy_err}")
+                return [{"error": f"All search methods failed: {proxy_err}"}]
 
+        try:
+            sdk_results = _search_via_sdk(query, max_results)
+            if sdk_results and _is_valid_mcp_results(sdk_results):
+                return sdk_results
+        except Exception as sdk_err:
+            logger.warning(
+                f"[DDGS] SDK failed ({sdk_err}); trying Overpass direct fallback..."
+            )
+
+        try:
+            osm_results = _search_via_overpass_direct(query, max_results)
+            if osm_results:
+                logger.info(
+                    f"[OverpassDirect] Returned {len(osm_results)} venues for:"
+                    f" {query}"
+                )
+            return osm_results
+        except Exception as osm_err:
+            logger.error(f"[Search] All search methods failed: {osm_err}")
+
+        return [{"error": "All search methods failed: No results found."}]
 
