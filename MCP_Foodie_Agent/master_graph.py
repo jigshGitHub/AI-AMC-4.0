@@ -20,9 +20,9 @@ log = get_logger(__name__)
 
 def _route_after_input_guard(state: foodie_agent_state,) -> Literal["route_preferences", "route_reject"]:
     status = str(state.get("guardrail_status") or "").strip().lower()
-    if status == "allowed":
-        return "route_preferences"
-    return "route_reject"
+    route = "route_preferences" if status == "allowed" else "route_reject"
+    print(f"[ROUTE: after_input_guard] status={status!r} -> {route}", flush=True)
+    return route
 
 def _route_after_orchestrator(state: foodie_agent_state,) -> list[str]:
   """Fans out to discovery_subgraph and rag_subgraph in parallel when both are enabled."""
@@ -32,7 +32,10 @@ def _route_after_orchestrator(state: foodie_agent_state,) -> list[str]:
   if state.get("use_rag", True):
     targets.append("rag_subgraph")
 
-  return targets or ["aggregator"]
+  chosen = targets or ["aggregator"]
+  print(f"[ROUTE: after_orchestrator] -> {chosen}", flush=True)
+
+  return chosen
 
 def build_master_graph(checkpointer=None):
     g = StateGraph(foodie_agent_state)
@@ -65,11 +68,11 @@ def build_master_graph(checkpointer=None):
     g.add_conditional_edges(
         "orchestrator",
         _route_after_orchestrator,
-        {
-            "discovery_subgraph": "discovery_subgraph",
-            "rag_subgraph": "rag_subgraph",
-            "aggregator": "aggregator",
-        },
+        [
+            "discovery_subgraph",
+            "rag_subgraph",
+            "aggregator",
+        ],
     )
     # Fan-In: Both subgraphs converge into aggregator (LangGraph waits for all active branches)
     g.add_edge("discovery_subgraph", "aggregator")

@@ -116,6 +116,7 @@ FOODIE_SYSTEM_PROMPT = SystemMessage(
 
 def input_guardrail_node(state: foodie_agent_state) -> dict:
     """Runs PII redaction in-place and evaluates topic/safety with full conversation history."""
+    print(f"[NODE: input_guardrail] ENTER | query={state.get('user_query')!r}",flush=True,)
     working_state = dict(state)
     messages = list(working_state.get("messages") or [])
 
@@ -153,6 +154,11 @@ def input_guardrail_node(state: foodie_agent_state) -> dict:
     if out_messages:
         combined_updates["messages"] = out_messages
 
+    print(
+        "[NODE: input_guardrail] EXIT |"
+        f" status={combined_updates.get('guardrail_status')!r}",
+        flush=True,
+    )
     return combined_updates
 
 # Implement the Node Logic (with Built-in Tool Execution Loop)
@@ -174,6 +180,8 @@ def foodie_agent_node(state: foodie_agent_state) -> dict:
     return {"messages": new_messages}
 
 def route_after_guardrail(state: foodie_agent_state,) -> Literal["extract_preferences", END]:
+  print("[NODE: route_after_guardrail] ENTER", flush=True)
+  print(f"[ROUTE: route_after_guardrail] status={state.get('guardrail_status')}", flush=True)
   if state.get("guardrail_status") == "allowed":
     return "extract_preferences"
   return END
@@ -205,7 +213,7 @@ EXTRACTOR_PROMPT = ChatPromptTemplate.from_messages([
 ])
 
 def extract_preferences_node(state: foodie_agent_state) -> dict:
-    logger.info(f"extract_preferences_node.user_query:{state['user_query']}")
+    print("[NODE: preferences] ENTER", flush=True)
 
     llm = get_llm()
     extractor_chain = EXTRACTOR_PROMPT | llm.with_structured_output(
@@ -237,7 +245,7 @@ def extract_preferences_node(state: foodie_agent_state) -> dict:
     if extracted.dining_occasion:
         preferences["dining_occasion"] = extracted.dining_occasion
 
-    logger.info(f"extract_preferences_node.preferences:{preferences}")
+    print(f"[NODE: preferences] EXIT | prefs={preferences}", flush=True)
     return preferences
 
 # =====================================================================
@@ -291,6 +299,7 @@ def _build_profile_summary(state: foodie_agent_state) -> str:
 
 def orchestrator_node(state: foodie_agent_state) -> dict:
     """Decides whether to invoke discovery_subgraph, rag_subgraph, or both."""
+    print("[NODE: orchestrator] ENTER", flush=True)
     profile_context = _build_profile_summary(state)
     user_intent = state.get("user_intent") or "unknown"
     user_query = state.get("user_query", "")
@@ -329,7 +338,12 @@ def orchestrator_node(state: foodie_agent_state) -> dict:
             "rag_answer": "",
             "rag_score": 0.0,
             }
-        logger.info(f"orchestrator_node.decision: {decision}")
+        print(
+            "[NODE: orchestrator] EXIT |"
+            f" discovery={decision.get('use_discovery')},"
+            f" rag={decision.get('use_rag')}",
+            flush=True,
+        )
         return decision
 
     except Exception as e:
@@ -377,6 +391,9 @@ AGGREGATOR_PROMPT = ChatPromptTemplate.from_messages([
     ),
 ])
 def answer_aggregator_node(state: foodie_agent_state) -> dict:
+
+    print("[NODE: aggregator] ENTER", flush=True)
+
     use_discovery = state.get("use_discovery", True)
     use_rag = state.get("use_rag", True)
     discovery_data = (
@@ -397,15 +414,19 @@ def answer_aggregator_node(state: foodie_agent_state) -> dict:
         "rag_answer": rag_answer,
         "rag_context": rag_context,
     })
+
+    print("[NODE: aggregator] EXIT", flush=True)
     return {"aggregated_answer": resp.content.strip()}
 
 def output_guardrail_node(state: foodie_agent_state) -> dict:
+    print("[NODE: output_guardrail] ENTER", flush=True)
     answer = state.get("aggregated_answer", "")
     context = (
       f"Discovery: {state.get('discovery_results', [])}\n"
       f"RAG: {state.get('rag_answer', '')}"
     )
     is_safe, warnings, cleaned = check_output(answer, grounding_context=context)
+    print(f"[NODE: output_guardrail] EXIT | is_safe={is_safe}", flush=True)
     return {
         "is_safe_output": is_safe,
         "output_warnings": warnings,
@@ -413,6 +434,7 @@ def output_guardrail_node(state: foodie_agent_state) -> dict:
     }
 
 def tone_node(state: foodie_agent_state) -> dict:
+  print("[NODE: tone] ENTER", flush=True)
   aggregated = state.get("aggregated_answer", "")
 
   # Skip tone rewriting if output_guardrail replaced the answer with a safety fallback
@@ -420,6 +442,7 @@ def tone_node(state: foodie_agent_state) -> dict:
     final_text = aggregated
   else:
     final_text = enforce_tone(aggregated)
+  print("[NODE: tone] EXIT", flush=True)
 
   return {
       "final_answer": final_text,
